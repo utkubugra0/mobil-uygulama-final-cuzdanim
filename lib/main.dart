@@ -480,7 +480,7 @@ class _AnaState extends State<Ana> {
                           const Text(
                             'TOPLAM HARCAMA',
                             style: TextStyle(
-                              color: Colors.white54,
+                              color: Color.fromARGB(137, 63, 15, 15),
                               fontSize: 10,
                             ),
                           ),
@@ -812,43 +812,391 @@ if (oran >= 0.8)
       ]);
 
   // ---------- ABONELİK ----------
+
+  // ---------- ABONELİK ----------
   Widget aboKart(Abonelik a) {
     final g = a.kalanGun;
     final acil = g <= 3;
-    return cam(
-      padding: const EdgeInsets.all(14),
-      child: Row(children: [
-        ikon(CupertinoIcons.repeat, a.renk),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(a.ad, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
-            Text(g < 0 ? 'Süresi geçti' : g == 0 ? 'Bugün yenileniyor' : '$g gün sonra yenilenir',
-                style: TextStyle(color: acil ? cPink : Colors.white60, fontSize: 13)),
-          ]),
+
+    return Dismissible(
+      key: ObjectKey(a),
+      direction: DismissDirection.endToStart,
+      background: silArka(),
+      onDismissed: (_) => guncelle(() => abonelikler.remove(a)),
+      child: cam(
+        radius: 22,
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: a.renk.withOpacity(.17),
+                borderRadius: BorderRadius.circular(17),
+                border: Border.all(
+                  color: a.renk.withOpacity(.3),
+                ),
+              ),
+              child: Icon(
+                CupertinoIcons.repeat,
+                color: a.renk,
+                size: 25,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    a.ad,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Icon(
+                        CupertinoIcons.calendar,
+                        size: 13,
+                        color: acil ? cPink : Colors.white54,
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          g < 0
+                              ? 'Yenilenme tarihi geçti'
+                              : g == 0
+                                  ? 'Bugün yenileniyor'
+                                  : '$g gün sonra yenilenir',
+                          style: TextStyle(
+                            color: acil ? cPink : Colors.white60,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  tl(a.tutar),
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                const Text(
+                  '/ aylık',
+                  style: TextStyle(
+                    color: Colors.white54,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
-        Text(tl(a.tutar), style: const TextStyle(fontWeight: FontWeight.w700)),
-      ]),
+      ),
     );
   }
 
   Widget aboSayfasi() {
-    final l = [...abonelikler]..sort((a, b) => a.kalanGun.compareTo(b.kalanGun));
-    return ListView(padding: const EdgeInsets.only(bottom: 140), children: [
-      baslik('Abonelikler', 'Aylık toplam ${tl(aboToplam)}'),
-      for (final a in l)
+    final l = [...abonelikler]
+      ..sort((a, b) => a.kalanGun.compareTo(b.kalanGun));
+
+    final gelecek = abonelikler.where((a) => a.kalanGun >= 0).toList()
+      ..sort((a, b) => a.kalanGun.compareTo(b.kalanGun));
+
+    final aylik = aboToplam;
+    final yillik = aylik * 12;
+
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 150),
+      children: [
+        // BAŞLIK
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-          child: Dismissible(
-            key: ObjectKey(a),
-            direction: DismissDirection.endToStart,
-            background: silArka(),
-            onDismissed: (_) => guncelle(() => abonelikler.remove(a)),
-            child: aboKart(a),
+          padding: const EdgeInsets.fromLTRB(24, 25, 24, 22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'FİNANSAL TAKİP',
+                style: TextStyle(
+                  color: cAccent,
+                  fontSize: 11,
+                  letterSpacing: 2,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 7),
+              const Text(
+                'Abonelikler',
+                style: TextStyle(
+                  fontSize: 34,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -1,
+                ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                'Tüm düzenli ödemelerin tek yerde.',
+                style: TextStyle(
+                  color: Colors.white.withOpacity(.55),
+                  fontSize: 13,
+                ),
+              ),
+            ],
           ),
         ),
-    ]);
+
+        // TOPLAM ÖDEME KARTI
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: cam(
+            radius: 28,
+            child: Container(
+              padding: const EdgeInsets.all(22),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    const Color(0xFF6852A8).withOpacity(.45),
+                    const Color(0xFF172C4C).withOpacity(.65),
+                    const Color(0xFF0D172E).withOpacity(.4),
+                  ],
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'AYLIK ABONELİK GİDERİ',
+                        style: TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
+                          letterSpacing: 1.3,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: cPink.withOpacity(.15),
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                        child: const Icon(
+                          CupertinoIcons.repeat,
+                          color: cPink,
+                          size: 20,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      tl(aylik),
+                      style: const TextStyle(
+                        fontSize: 38,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -1.3,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  Container(
+                    height: 1,
+                    color: Colors.white.withOpacity(.15),
+                  ),
+                  const SizedBox(height: 17),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'YILLIK TAHMİN',
+                              style: TextStyle(
+                                color: Colors.white54,
+                                fontSize: 10,
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              tl(yillik),
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 13,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cAccent.withOpacity(.13),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          '${abonelikler.length} aktif kayıt',
+                          style: const TextStyle(
+                            color: cAccent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+
+        // YAKLAŞAN ÖDEMELER
+        sekmeBaslik('Yaklaşan ödemeler'),
+
+        if (gelecek.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: cam(
+              padding: const EdgeInsets.all(18),
+              child: const Text(
+                'Yaklaşan abonelik ödemen bulunmuyor.',
+                style: TextStyle(color: Colors.white60),
+              ),
+            ),
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: cam(
+              radius: 22,
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        CupertinoIcons.clock_fill,
+                        color: cAccent,
+                        size: 19,
+                      ),
+                      const SizedBox(width: 9),
+                      const Expanded(
+                        child: Text(
+                          'Sıradaki ödeme',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        gelecek.first.kalanGun == 0
+                            ? 'Bugün'
+                            : '${gelecek.first.kalanGun} gün sonra',
+                        style: const TextStyle(
+                          color: cAccent,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 15),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          gelecek.first.ad,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        tl(gelecek.first.tutar),
+                        style: const TextStyle(
+                          color: cPink,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+        // TÜM ABONELİKLER
+        sekmeBaslik('Tüm abonelikler'),
+
+        if (l.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: cam(
+              padding: const EdgeInsets.all(20),
+              child: const Column(
+                children: [
+                  Icon(
+                    CupertinoIcons.repeat,
+                    size: 35,
+                    color: cAccent,
+                  ),
+                  SizedBox(height: 10),
+                  Text(
+                    'Henüz abonelik eklenmedi.',
+                    style: TextStyle(color: Colors.white60),
+                  ),
+                  SizedBox(height: 5),
+                  Text(
+                    'Yeni abonelik eklemek için + butonuna dokun.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white38,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else
+          for (final a in l)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+              child: aboKart(a),
+            ),
+      ],
+    );
   }
+
+
 
   // ---------- EKLEME ----------
   static const _aylar = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara'];
