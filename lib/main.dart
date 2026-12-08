@@ -1,10 +1,18 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-// Gerekli paket: flutter pub add shared_preferences
+// Gerekli paketler:
+// flutter pub add shared_preferences image_picker path_provider
+//
+// iOS Info.plist:
+//   NSCameraUsageDescription, NSPhotoLibraryUsageDescription
 void main() => runApp(const CamPara());
 
 const cBg1 = Color(0xFF0B1026);
@@ -25,12 +33,63 @@ class Harcama {
   String baslik, kategori;
   double tutar;
   DateTime tarih;
-  Harcama(this.baslik, this.kategori, this.tutar, this.tarih);
+  String? fis; // yalnızca dosya adı (tam yol değil)
+  Harcama(this.baslik, this.kategori, this.tutar, this.tarih, [this.fis]);
 
-  Map<String, dynamic> toJson() =>
-      {'b': baslik, 'k': kategori, 't': tutar, 'd': tarih.toIso8601String()};
+  Map<String, dynamic> toJson() => {
+        'b': baslik,
+        'k': kategori,
+        't': tutar,
+        'd': tarih.toIso8601String(),
+        'f': fis,
+      };
   factory Harcama.fromJson(Map<String, dynamic> j) => Harcama(
-      j['b'], j['k'], (j['t'] as num).toDouble(), DateTime.parse(j['d']));
+        j['b'],
+        j['k'],
+        (j['t'] as num).toDouble(),
+        DateTime.parse(j['d']),
+        j['f'],
+      );
+}
+
+// Fiş fotoğraflarının cihazdaki deposu
+class FisDeposu {
+  static String? _kok;
+
+  static Future<void> baslat() async {
+    final d = Directory('${(await getApplicationDocumentsDirectory()).path}/fisler');
+    if (!await d.exists()) await d.create(recursive: true);
+    _kok = d.path;
+  }
+
+  static File dosya(String ad) => File('$_kok/$ad');
+
+  static Future<String> kaydet(XFile x) async {
+    if (_kok == null) await baslat();
+    final ad = 'fis_${DateTime.now().microsecondsSinceEpoch}.jpg';
+    await File(x.path).copy('$_kok/$ad');
+    return ad;
+  }
+
+  static Future<void> sil(String? ad) async {
+    if (ad == null || _kok == null) return;
+    try {
+      final f = dosya(ad);
+      if (await f.exists()) await f.delete();
+    } catch (_) {} // silme hatası uygulamayı etkilemesin
+  }
+
+  // Hiçbir kayda bağlı olmayan artık dosyaları temizle
+  static Future<void> temizle(Set<String> kullanilan) async {
+    if (_kok == null) return;
+    try {
+      await for (final e in Directory(_kok!).list()) {
+        if (e is File && !kullanilan.contains(e.uri.pathSegments.last)) {
+          await e.delete();
+        }
+      }
+    } catch (_) {}
+  }
 }
 
 class Borc {
@@ -122,6 +181,8 @@ class _AnaState extends State<Ana> {
     Abonelik('İnternet', 459, DateTime.now().add(const Duration(days: 17)), const Color(0xFF5AC8FA)),
   ];
 
+  final _picker = ImagePicker();
+
   // ---------- KALICI KAYIT ----------
   @override
   void initState() {
@@ -130,6 +191,9 @@ class _AnaState extends State<Ana> {
   }
 
   Future<void> yukle() async {
+    try {
+      await FisDeposu.baslat();
+    } catch (_) {}
     final p = await SharedPreferences.getInstance();
     final s = p.getString('veri');
     if (s == null) return; // ilk açılış: örnek veriler kalsın
@@ -146,6 +210,8 @@ class _AnaState extends State<Ana> {
         ..clear()
         ..addAll((m['abonelikler'] as List).map((e) => Abonelik.fromJson(e)));
     });
+    // Hiçbir kayda bağlı olmayan artık fotoğrafları temizle
+    FisDeposu.temizle(harcamalar.map((h) => h.fis).whereType<String>().toSet());
   }
 
   Future<void> veriKaydet() async {
@@ -193,7 +259,12 @@ class _AnaState extends State<Ana> {
         child: Stack(children: [
           Positioned(top: -80, right: -60, child: blob(cPink.withOpacity(.35), 260)),
           Positioned(bottom: 120, left: -90, child: blob(cAccent.withOpacity(.25), 280)),
-          SafeArea(child: AnimatedSwitcher(duration: const Duration(milliseconds: 250), child: KeyedSubtree(key: ValueKey(sekme), child: sayfalar[sekme]))),
+          SafeArea(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 250),
+              child: KeyedSubtree(key: ValueKey(sekme), child: sayfalar[sekme]),
+            ),
+          ),
         ]),
       ),
       floatingActionButton: sekme == 0
@@ -240,7 +311,11 @@ class _AnaState extends State<Ana> {
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Icon(ic, size: 22, color: a ? cAccent : Colors.white54),
           const SizedBox(height: 3),
-          Text(t, style: TextStyle(fontSize: 11, color: a ? cAccent : Colors.white54, fontWeight: a ? FontWeight.w600 : FontWeight.w400)),
+          Text(t,
+              style: TextStyle(
+                  fontSize: 11,
+                  color: a ? cAccent : Colors.white54,
+                  fontWeight: a ? FontWeight.w600 : FontWeight.w400)),
         ]),
       ),
     );
@@ -275,8 +350,6 @@ class _AnaState extends State<Ana> {
       );
 
   // ---------- ÖZET ----------
-
-  // ---------- ÖZET ----------
   Widget ozet() {
     final oran = (harcanan / butce).clamp(0.0, 1.0);
     final kalan = butce - harcanan;
@@ -286,11 +359,9 @@ class _AnaState extends State<Ana> {
       kat[h.kategori] = (kat[h.kategori] ?? 0) + h.tutar;
     }
 
-    final yakin = [...abonelikler]
-      ..sort((a, b) => a.kalanGun.compareTo(b.kalanGun));
+    final yakin = [...abonelikler]..sort((a, b) => a.kalanGun.compareTo(b.kalanGun));
 
-    final sonHarcamalar = [...harcamalar]
-      ..sort((a, b) => b.tarih.compareTo(a.tarih));
+    final sonHarcamalar = [...harcamalar]..sort((a, b) => b.tarih.compareTo(a.tarih));
 
     return ListView(
       padding: const EdgeInsets.only(bottom: 140),
@@ -332,7 +403,6 @@ class _AnaState extends State<Ana> {
                   ],
                 ),
               ),
-             
             ],
           ),
         ),
@@ -390,10 +460,7 @@ class _AnaState extends State<Ana> {
                   const SizedBox(height: 22),
                   const Text(
                     'Kullanılabilir bakiye',
-                    style: TextStyle(
-                      color: Colors.white60,
-                      fontSize: 13,
-                    ),
+                    style: TextStyle(color: Colors.white60, fontSize: 13),
                   ),
                   const SizedBox(height: 5),
                   FittedBox(
@@ -416,10 +483,7 @@ class _AnaState extends State<Ana> {
                     children: [
                       const Text(
                         'Bütçe kullanımı',
-                        style: TextStyle(
-                          color: Colors.white70,
-                          fontSize: 12,
-                        ),
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
                       ),
                       Text(
                         '%${(oran * 100).toStringAsFixed(0)}',
@@ -459,10 +523,7 @@ class _AnaState extends State<Ana> {
                         children: [
                           const Text(
                             'TOPLAM BÜTÇE',
-                            style: TextStyle(
-                              color: Colors.white54,
-                              fontSize: 10,
-                            ),
+                            style: TextStyle(color: Colors.white54, fontSize: 10),
                           ),
                           const SizedBox(height: 4),
                           Text(
@@ -479,10 +540,7 @@ class _AnaState extends State<Ana> {
                         children: [
                           const Text(
                             'TOPLAM HARCAMA',
-                            style: TextStyle(
-                              color: Color.fromARGB(137, 63, 15, 15),
-                              fontSize: 10,
-                            ),
+                            style: TextStyle(color: Colors.white54, fontSize: 10),
                           ),
                           const SizedBox(height: 4),
                           Text(
@@ -503,37 +561,37 @@ class _AnaState extends State<Ana> {
           ),
         ),
 
-        // İSTATİSTİK KARTLARI
-        
-if (oran >= 0.8)
-  Padding(
-    padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-    child: cam(
-      radius: 18,
-      padding: const EdgeInsets.all(15),
-      child: Row(
-        children: [
-          Icon(
-            CupertinoIcons.exclamationmark_triangle_fill,
-            color: oran >= 1 ? cPink : const Color(0xFFFFC66D),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              oran >= 1
-                  ? 'Bütçeni aştın! Harcamalarına dikkat et.'
-                  : 'Bütçenin %${(oran * 100).toStringAsFixed(0)} kadarını kullandın.',
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
+        // UYARI
+        if (oran >= 0.8)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: cam(
+              radius: 18,
+              padding: const EdgeInsets.all(15),
+              child: Row(
+                children: [
+                  Icon(
+                    CupertinoIcons.exclamationmark_triangle_fill,
+                    color: oran >= 1 ? cPink : const Color(0xFFFFC66D),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      oran >= 1
+                          ? 'Bütçeni aştın! Harcamalarına dikkat et.'
+                          : 'Bütçenin %${(oran * 100).toStringAsFixed(0)} kadarını kullandın.',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-        ],
-      ),
-    ),
-  ),
 
+        // İSTATİSTİK KARTLARI
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
           child: Row(
@@ -585,9 +643,7 @@ if (oran >= 0.8)
                 : Column(
                     children: [
                       ...kat.entries.map((e) {
-                        final p = toplamHarcama > 0
-                            ? e.value / toplamHarcama
-                            : 0.0;
+                        final p = toplamHarcama > 0 ? e.value / toplamHarcama : 0.0;
 
                         final renkler = [
                           cAccent,
@@ -598,9 +654,7 @@ if (oran >= 0.8)
                           const Color(0xFFFF7D7D),
                         ];
 
-                        final renk = renkler[
-                            kat.keys.toList().indexOf(e.key) %
-                                renkler.length];
+                        final renk = renkler[kat.keys.toList().indexOf(e.key) % renkler.length];
 
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 19),
@@ -609,8 +663,7 @@ if (oran >= 0.8)
                               Row(
                                 children: [
                                   Icon(
-                                    kategoriler[e.key] ??
-                                        CupertinoIcons.circle,
+                                    kategoriler[e.key] ?? CupertinoIcons.circle,
                                     color: renk,
                                     size: 19,
                                   ),
@@ -640,8 +693,7 @@ if (oran >= 0.8)
                                   value: p,
                                   minHeight: 7,
                                   backgroundColor: Colors.white12,
-                                  valueColor:
-                                      AlwaysStoppedAnimation(renk),
+                                  valueColor: AlwaysStoppedAnimation(renk),
                                 ),
                               ),
                             ],
@@ -672,10 +724,7 @@ if (oran >= 0.8)
                 padding: const EdgeInsets.all(13),
                 child: Row(
                   children: [
-                    ikon(
-                      kategoriler[h.kategori] ??
-                          CupertinoIcons.square_grid_2x2,
-                    ),
+                    ikon(kategoriler[h.kategori] ?? CupertinoIcons.square_grid_2x2),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
@@ -698,6 +747,14 @@ if (oran >= 0.8)
                         ],
                       ),
                     ),
+                    if (h.fis != null)
+                      GestureDetector(
+                        onTap: () => fisGoster(h.fis!),
+                        child: const Padding(
+                          padding: EdgeInsets.only(right: 10),
+                          child: Icon(CupertinoIcons.doc_text_viewfinder, color: cAccent, size: 20),
+                        ),
+                      ),
                     Text(
                       '-${tl(h.tutar)}',
                       style: const TextStyle(
@@ -714,7 +771,6 @@ if (oran >= 0.8)
       ],
     );
   }
-
 
   Widget sekmeBaslik(String t) => Padding(
         padding: const EdgeInsets.fromLTRB(26, 24, 26, 10),
@@ -741,11 +797,15 @@ if (oran >= 0.8)
               key: ObjectKey(harcamalar[i]),
               direction: DismissDirection.endToStart,
               background: silArka(),
-              onDismissed: (_) => guncelle(() => harcamalar.removeAt(i)),
+              onDismissed: (_) {
+                final silinen = harcamalar[i];
+                guncelle(() => harcamalar.removeAt(i));
+                FisDeposu.sil(silinen.fis); // fotoğraf da temizlenir
+              },
               child: cam(
                 padding: const EdgeInsets.all(14),
                 child: Row(children: [
-                  ikon(kategoriler[harcamalar[i].kategori]!),
+                  ikon(kategoriler[harcamalar[i].kategori] ?? CupertinoIcons.square_grid_2x2),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -753,6 +813,14 @@ if (oran >= 0.8)
                       Text(harcamalar[i].kategori, style: const TextStyle(color: Colors.white60, fontSize: 13)),
                     ]),
                   ),
+                  if (harcamalar[i].fis != null)
+                    GestureDetector(
+                      onTap: () => fisGoster(harcamalar[i].fis!),
+                      child: const Padding(
+                        padding: EdgeInsets.only(right: 10),
+                        child: Icon(CupertinoIcons.doc_text_viewfinder, color: cAccent, size: 22),
+                      ),
+                    ),
                   Text('-${tl(harcamalar[i].tutar)}', style: const TextStyle(fontWeight: FontWeight.w700)),
                 ]),
               ),
@@ -798,8 +866,12 @@ if (oran >= 0.8)
                       Expanded(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Text(borclar[i].kisi,
-                              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16, decoration: borclar[i].odendi ? TextDecoration.lineThrough : null)),
-                          Text(borclar[i].benAlacakliyim ? 'Sana borçlu' : 'Sen borçlusun', style: const TextStyle(color: Colors.white60, fontSize: 13)),
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 16,
+                                  decoration: borclar[i].odendi ? TextDecoration.lineThrough : null)),
+                          Text(borclar[i].benAlacakliyim ? 'Sana borçlu' : 'Sen borçlusun',
+                              style: const TextStyle(color: Colors.white60, fontSize: 13)),
                         ]),
                       ),
                       Text(tl(borclar[i].tutar), style: const TextStyle(fontWeight: FontWeight.w700)),
@@ -810,8 +882,6 @@ if (oran >= 0.8)
             ),
           ),
       ]);
-
-  // ---------- ABONELİK ----------
 
   // ---------- ABONELİK ----------
   Widget aboKart(Abonelik a) {
@@ -834,15 +904,9 @@ if (oran >= 0.8)
               decoration: BoxDecoration(
                 color: a.renk.withOpacity(.17),
                 borderRadius: BorderRadius.circular(17),
-                border: Border.all(
-                  color: a.renk.withOpacity(.3),
-                ),
+                border: Border.all(color: a.renk.withOpacity(.3)),
               ),
-              child: Icon(
-                CupertinoIcons.repeat,
-                color: a.renk,
-                size: 25,
-              ),
+              child: Icon(CupertinoIcons.repeat, color: a.renk, size: 25),
             ),
             const SizedBox(width: 14),
             Expanded(
@@ -851,10 +915,7 @@ if (oran >= 0.8)
                 children: [
                   Text(
                     a.ad,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 6),
                   Row(
@@ -890,18 +951,12 @@ if (oran >= 0.8)
               children: [
                 Text(
                   tl(a.tutar),
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                  ),
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 5),
                 const Text(
                   '/ aylık',
-                  style: TextStyle(
-                    color: Colors.white54,
-                    fontSize: 11,
-                  ),
+                  style: TextStyle(color: Colors.white54, fontSize: 11),
                 ),
               ],
             ),
@@ -912,8 +967,7 @@ if (oran >= 0.8)
   }
 
   Widget aboSayfasi() {
-    final l = [...abonelikler]
-      ..sort((a, b) => a.kalanGun.compareTo(b.kalanGun));
+    final l = [...abonelikler]..sort((a, b) => a.kalanGun.compareTo(b.kalanGun));
 
     final gelecek = abonelikler.where((a) => a.kalanGun >= 0).toList()
       ..sort((a, b) => a.kalanGun.compareTo(b.kalanGun));
@@ -999,11 +1053,7 @@ if (oran >= 0.8)
                           color: cPink.withOpacity(.15),
                           borderRadius: BorderRadius.circular(13),
                         ),
-                        child: const Icon(
-                          CupertinoIcons.repeat,
-                          color: cPink,
-                          size: 20,
-                        ),
+                        child: const Icon(CupertinoIcons.repeat, color: cPink, size: 20),
                       ),
                     ],
                   ),
@@ -1020,10 +1070,7 @@ if (oran >= 0.8)
                     ),
                   ),
                   const SizedBox(height: 22),
-                  Container(
-                    height: 1,
-                    color: Colors.white.withOpacity(.15),
-                  ),
+                  Container(height: 1, color: Colors.white.withOpacity(.15)),
                   const SizedBox(height: 17),
                   Row(
                     children: [
@@ -1033,10 +1080,7 @@ if (oran >= 0.8)
                           children: [
                             const Text(
                               'YILLIK TAHMİN',
-                              style: TextStyle(
-                                color: Colors.white54,
-                                fontSize: 10,
-                              ),
+                              style: TextStyle(color: Colors.white54, fontSize: 10),
                             ),
                             const SizedBox(height: 5),
                             Text(
@@ -1050,10 +1094,7 @@ if (oran >= 0.8)
                         ),
                       ),
                       Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 13,
-                          vertical: 10,
-                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
                         decoration: BoxDecoration(
                           color: cAccent.withOpacity(.13),
                           borderRadius: BorderRadius.circular(14),
@@ -1099,25 +1140,16 @@ if (oran >= 0.8)
                 children: [
                   Row(
                     children: [
-                      const Icon(
-                        CupertinoIcons.clock_fill,
-                        color: cAccent,
-                        size: 19,
-                      ),
+                      const Icon(CupertinoIcons.clock_fill, color: cAccent, size: 19),
                       const SizedBox(width: 9),
                       const Expanded(
                         child: Text(
                           'Sıradaki ödeme',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
+                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                         ),
                       ),
                       Text(
-                        gelecek.first.kalanGun == 0
-                            ? 'Bugün'
-                            : '${gelecek.first.kalanGun} gün sonra',
+                        gelecek.first.kalanGun == 0 ? 'Bugün' : '${gelecek.first.kalanGun} gün sonra',
                         style: const TextStyle(
                           color: cAccent,
                           fontSize: 12,
@@ -1132,10 +1164,7 @@ if (oran >= 0.8)
                       Expanded(
                         child: Text(
                           gelecek.first.ad,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                          ),
+                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
                         ),
                       ),
                       Text(
@@ -1163,11 +1192,7 @@ if (oran >= 0.8)
               padding: const EdgeInsets.all(20),
               child: const Column(
                 children: [
-                  Icon(
-                    CupertinoIcons.repeat,
-                    size: 35,
-                    color: cAccent,
-                  ),
+                  Icon(CupertinoIcons.repeat, size: 35, color: cAccent),
                   SizedBox(height: 10),
                   Text(
                     'Henüz abonelik eklenmedi.',
@@ -1177,10 +1202,7 @@ if (oran >= 0.8)
                   Text(
                     'Yeni abonelik eklemek için + butonuna dokun.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: Colors.white38,
-                      fontSize: 12,
-                    ),
+                    style: TextStyle(color: Colors.white38, fontSize: 12),
                   ),
                 ],
               ),
@@ -1195,8 +1217,6 @@ if (oran >= 0.8)
       ],
     );
   }
-
-
 
   // ---------- EKLEME ----------
   static const _aylar = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara'];
@@ -1228,6 +1248,7 @@ if (oran >= 0.8)
     if (sekme == 1) {
       String kat = 'Market';
       DateTime tarih = DateTime.now();
+      XFile? fis;
       sheet(
         'Yeni harcama',
         (set) => [
@@ -1237,20 +1258,40 @@ if (oran >= 0.8)
             tarihSatiri(CupertinoIcons.calendar, 'Tarih', tarih,
                 () => tarihSec(tarih, (d) => set(() => tarih = d), min: DateTime(2020), max: DateTime.now())),
           ]),
+          fisSatiri(
+            fis,
+            () async {
+              final x = await fisSec();
+              if (x != null) set(() => fis = x);
+            },
+            () => set(() => fis = null),
+          ),
           etiket('Kategori'),
           SizedBox(
             height: 44,
             child: ListView(
               scrollDirection: Axis.horizontal,
-              children: kategoriler.entries.map((e) => chip(e.value, e.key, kat == e.key, () => set(() => kat = e.key))).toList(),
+              children: kategoriler.entries
+                  .map((e) => chip(e.value, e.key, kat == e.key, () => set(() => kat = e.key)))
+                  .toList(),
             ),
           ),
         ],
         () => (v() ?? 0) > 0 && adC.text.trim().isNotEmpty,
-        () => guncelle(() {
-          harcamalar.add(Harcama(adC.text.trim(), kat, v()!, tarih));
-          harcamalar.sort((a, b) => b.tarih.compareTo(a.tarih));
-        }),
+        () async {
+          // Fotoğraf yalnızca Kaydet'e basılınca kalıcı kopyalanır
+          String? ad;
+          try {
+            if (fis != null) ad = await FisDeposu.kaydet(fis!);
+          } catch (_) {
+            _mesaj('Fotoğraf kaydedilemedi, harcama fotoğrafsız eklendi.');
+          }
+          if (!mounted) return;
+          guncelle(() {
+            harcamalar.add(Harcama(adC.text.trim(), kat, v()!, tarih, ad));
+            harcamalar.sort((a, b) => b.tarih.compareTo(a.tarih));
+          });
+        },
       );
     } else if (sekme == 2) {
       bool alacak = true;
@@ -1276,7 +1317,8 @@ if (oran >= 0.8)
                 () => tarihSec(vade, (d) => set(() => vade = d), min: DateTime(2020))),
           ]),
         ],
-        () => (v() ?? 0) > 0 && adC.text.trim().isNotEmpty,
+        () => (v() ?? 0)
+       > 0 && adC.text.trim().isNotEmpty,
         () => guncelle(() => borclar.add(Borc(adC.text.trim(), v()!, alacak, vade))),
       );
     } else {
@@ -1299,10 +1341,125 @@ if (oran >= 0.8)
           ),
         ],
         () => (v() ?? 0) > 0 && adC.text.trim().isNotEmpty,
-        () => guncelle(() => abonelikler.add(Abonelik(adC.text.trim(), v()!, yenilenme, renkler[abonelikler.length % renkler.length]))),
+        () => guncelle(() =>
+            abonelikler.add(Abonelik(adC.text.trim(), v()!, yenilenme, renkler[abonelikler.length % renkler.length]))),
       );
     }
   }
+
+  // ---------- FİŞ / FATURA: KAMERA + İZİN AKIŞI ----------
+  void _mesaj(String t) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
+  }
+
+  // Kaynak seçimi: Kamera / Galeri
+  Future<XFile?> fisSec() async {
+    final k = await showCupertinoModalPopup<ImageSource>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: const Text('Fiş / Fatura'),
+        actions: [
+          CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, ImageSource.camera), child: const Text('Fotoğraf çek')),
+          CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, ImageSource.gallery), child: const Text('Galeriden seç')),
+        ],
+        cancelButton: CupertinoActionSheetAction(onPressed: () => Navigator.pop(ctx), child: const Text('Vazgeç')),
+      ),
+    );
+    return k == null ? null : fisAl(k);
+  }
+
+  Future<XFile?> fisAl(ImageSource kaynak) async {
+    try {
+      return await _picker.pickImage(source: kaynak, maxWidth: 1600, imageQuality: 80);
+    } on PlatformException catch (_) {
+      // İzin reddedildi / kamera yok (simülatör) / galeri izni yok
+      if (kaynak == ImageSource.camera) return izinReddedi();
+      _mesaj('Galeriye erişilemedi. Ayarlardan fotoğraf iznini açabilirsin.');
+      return null;
+    } catch (_) {
+      _mesaj('Fotoğraf alınamadı, lütfen tekrar dene.');
+      return null;
+    }
+  }
+
+  Future<XFile?> izinReddedi() async {
+    if (!mounted) return null;
+    final galeri = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('Kameraya erişilemiyor'),
+        content: const Text(
+            'Kamera izni kapalı olabilir. İstersen fişi galeriden seçebilirsin; '
+            'kamerayı kullanmak için Ayarlar > CamPara bölümünden izin verebilirsin.'),
+        actions: [
+          CupertinoDialogAction(onPressed: () => Navigator.pop(ctx, false), child: const Text('Vazgeç')),
+          CupertinoDialogAction(
+              isDefaultAction: true, onPressed: () => Navigator.pop(ctx, true), child: const Text('Galeriden seç')),
+        ],
+      ),
+    );
+    return galeri == true ? fisAl(ImageSource.gallery) : null;
+  }
+
+  // Tam ekran görüntüleyici
+  void fisGoster(String ad) {
+    showCupertinoDialog(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => GestureDetector(
+        onTap: () => Navigator.pop(ctx),
+        child: Container(
+          color: Colors.black87,
+          alignment: Alignment.center,
+          child: InteractiveViewer(
+            child: Image.file(
+              FisDeposu.dosya(ad),
+              errorBuilder: (_, _, _) =>
+                  const Text('Fotoğraf bulunamadı', style: TextStyle(color: Colors.white70)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // Ekleme formundaki satır
+  Widget fisSatiri(XFile? x, VoidCallback ekle, VoidCallback kaldir) => Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: ekle,
+          child: grup([
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(children: [
+                const Icon(CupertinoIcons.camera_fill, size: 20, color: cAccent),
+                const SizedBox(width: 14),
+                const Expanded(child: Text('Fiş / Fatura', style: TextStyle(fontSize: 16))),
+                if (x != null) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.file(File(x.path),
+                        width: 36,
+                        height: 36,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => const SizedBox(width: 36, height: 36)),
+                  ),
+                  CupertinoButton(
+                    padding: const EdgeInsets.only(left: 10),
+                    onPressed: kaldir,
+                    child: const Icon(CupertinoIcons.xmark_circle_fill, color: Colors.white38, size: 20), minimumSize: Size(0, 0),
+                  ),
+                ] else
+                  const Text('Ekle', style: TextStyle(color: cAccent, fontWeight: FontWeight.w600)),
+              ]),
+            ),
+          ]),
+        ),
+      );
 
   // ---------- küçük parçalar ----------
   Widget etiket(String t) => Padding(
@@ -1312,7 +1469,8 @@ if (oran >= 0.8)
 
   Widget segMetin(String t, bool a) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 12),
-        child: Text(t, style: TextStyle(fontWeight: FontWeight.w600, color: a ? const Color(0xFF0B1026) : Colors.white70)),
+        child: Text(t,
+            style: TextStyle(fontWeight: FontWeight.w600, color: a ? const Color(0xFF0B1026) : Colors.white70)),
       );
 
   Widget chip(IconData? ic, String t, bool a, VoidCallback f) => GestureDetector(
@@ -1327,8 +1485,13 @@ if (oran >= 0.8)
             border: Border.all(color: Colors.white.withOpacity(a ? 0 : .15)),
           ),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (ic != null) ...[Icon(ic, size: 16, color: a ? const Color(0xFF0B1026) : Colors.white70), const SizedBox(width: 6)],
-            Text(t, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: a ? const Color(0xFF0B1026) : Colors.white)),
+            if (ic != null) ...[
+              Icon(ic, size: 16, color: a ? const Color(0xFF0B1026) : Colors.white70),
+              const SizedBox(width: 6)
+            ],
+            Text(t,
+                style: TextStyle(
+                    fontSize: 14, fontWeight: FontWeight.w600, color: a ? const Color(0xFF0B1026) : Colors.white)),
           ]),
         ),
       );
@@ -1357,7 +1520,9 @@ if (oran >= 0.8)
   Widget grup(List<Widget> satirlar) {
     final l = <Widget>[];
     for (int i = 0; i < satirlar.length; i++) {
-      if (i > 0) l.add(Container(height: .5, margin: const EdgeInsets.only(left: 48), color: Colors.white.withOpacity(.18)));
+      if (i > 0) {
+        l.add(Container(height: .5, margin: const EdgeInsets.only(left: 48), color: Colors.white.withOpacity(.18)));
+      }
       l.add(satirlar[i]);
     }
     return Container(
@@ -1405,7 +1570,8 @@ if (oran >= 0.8)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               decoration: BoxDecoration(color: cAccent.withOpacity(.16), borderRadius: BorderRadius.circular(10)),
-              child: Text(tarihYaz(t), style: const TextStyle(color: cAccent, fontWeight: FontWeight.w600, fontSize: 15)),
+              child: Text(tarihYaz(t),
+                  style: const TextStyle(color: cAccent, fontWeight: FontWeight.w600, fontSize: 15)),
             ),
           ]),
         ),
@@ -1431,7 +1597,8 @@ if (oran >= 0.8)
                   child: CupertinoButton(
                     padding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
                     onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Tamam', style: TextStyle(color: cAccent, fontWeight: FontWeight.w700, fontSize: 17)),
+                    child: const Text('Tamam',
+                        style: TextStyle(color: cAccent, fontWeight: FontWeight.w700, fontSize: 17)),
                   ),
                 ),
                 Expanded(
@@ -1481,7 +1648,10 @@ if (oran >= 0.8)
                 ),
                 child: SingleChildScrollView(
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Container(width: 38, height: 5, decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(3))),
+                    Container(
+                        width: 38,
+                        height: 5,
+                        decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(3))),
                     const SizedBox(height: 10),
                     Row(children: [
                       SizedBox(
@@ -1495,7 +1665,9 @@ if (oran >= 0.8)
                           ),
                         ),
                       ),
-                      Expanded(child: Center(child: Text(t, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)))),
+                      Expanded(
+                          child: Center(
+                              child: Text(t, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)))),
                       SizedBox(
                         width: 76,
                         child: Align(
@@ -1508,7 +1680,11 @@ if (oran >= 0.8)
                                     Navigator.pop(ctx);
                                   }
                                 : null,
-                            child: Text('Kaydet', style: TextStyle(color: ok ? cAccent : Colors.white24, fontSize: 17, fontWeight: FontWeight.w700)),
+                            child: Text('Kaydet',
+                                style: TextStyle(
+                                    color: ok ? cAccent : Colors.white24,
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w700)),
                           ),
                         ),
                       ),
