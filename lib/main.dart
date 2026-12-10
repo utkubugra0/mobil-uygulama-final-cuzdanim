@@ -788,45 +788,453 @@ class _AnaState extends State<Ana> {
       );
 
   // ---------- HARCAMA ----------
-  Widget harcamaSayfasi() => ListView(padding: const EdgeInsets.only(bottom: 140), children: [
-        baslik('Harcamalar', 'Toplam ${tl(toplamHarcama)}'),
-        for (int i = 0; i < harcamalar.length; i++)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-            child: Dismissible(
-              key: ObjectKey(harcamalar[i]),
-              direction: DismissDirection.endToStart,
-              background: silArka(),
-              onDismissed: (_) {
-                final silinen = harcamalar[i];
-                guncelle(() => harcamalar.removeAt(i));
-                FisDeposu.sil(silinen.fis); // fotoğraf da temizlenir
-              },
-              child: cam(
-                padding: const EdgeInsets.all(14),
-                child: Row(children: [
-                  ikon(kategoriler[harcamalar[i].kategori] ?? CupertinoIcons.square_grid_2x2),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(harcamalar[i].baslik, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
-                      Text(harcamalar[i].kategori, style: const TextStyle(color: Colors.white60, fontSize: 13)),
-                    ]),
+
+  // ---------- HARCAMA ----------
+  Widget harcamaSayfasi() {
+    final sirali = [...harcamalar]
+      ..sort((a, b) => b.tarih.compareTo(a.tarih));
+
+    final kategorilerim = <String, double>{};
+
+    for (final h in harcamalar) {
+      kategorilerim[h.kategori] =
+          (kategorilerim[h.kategori] ?? 0) + h.tutar;
+    }
+
+    final buAy = harcamalar.where((h) =>
+        h.tarih.year == DateTime.now().year &&
+        h.tarih.month == DateTime.now().month).toList();
+
+    final buAyToplam =
+        buAy.fold(0.0, (a, b) => a + b.tutar);
+
+    final renkler = [
+      cAccent,
+      cPink,
+      const Color(0xFFB69CFF),
+      const Color(0xFFFFC66D),
+      const Color(0xFF64D2FF),
+      const Color(0xFFFF7D7D),
+    ];
+
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 150),
+      children: [
+
+        // BAŞLIK
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 25, 24, 22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'FİNANSAL TAKİP',
+                style: TextStyle(
+                  color: cAccent,
+                  fontSize: 11,
+                  letterSpacing: 2,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 7),
+              const Text(
+                'Harcamalar',
+                style: TextStyle(
+                  fontSize: 34,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -1,
+                ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                'Tüm harcamaların tek yerde.',
+                style: TextStyle(
+                  color: Colors.white.withOpacity(.55),
+                  fontSize: 13,
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // TOPLAM HARCAMA KARTI
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: cam(
+            radius: 28,
+            child: Container(
+              padding: const EdgeInsets.all(22),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    const Color(0xFF6852A8).withOpacity(.45),
+                    const Color(0xFF172C4C).withOpacity(.65),
+                    const Color(0xFF0D172E).withOpacity(.4),
+                  ],
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'TOPLAM HARCAMA',
+                        style: TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
+                          letterSpacing: 1.3,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: cPink.withOpacity(.15),
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                        child: const Icon(
+                          CupertinoIcons.creditcard_fill,
+                          color: cPink,
+                          size: 20,
+                        ),
+                      ),
+                    ],
                   ),
-                  if (harcamalar[i].fis != null)
-                    GestureDetector(
-                      onTap: () => fisGoster(harcamalar[i].fis!),
-                      child: const Padding(
-                        padding: EdgeInsets.only(right: 10),
-                        child: Icon(CupertinoIcons.doc_text_viewfinder, color: cAccent, size: 22),
+
+                  const SizedBox(height: 16),
+
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      tl(toplamHarcama),
+                      style: const TextStyle(
+                        fontSize: 38,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -1.3,
                       ),
                     ),
-                  Text('-${tl(harcamalar[i].tutar)}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                ]),
+                  ),
+
+                  const SizedBox(height: 22),
+
+                  Container(
+                    height: 1,
+                    color: Colors.white.withOpacity(.15),
+                  ),
+
+                  const SizedBox(height: 17),
+
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'BU AY',
+                              style: TextStyle(
+                                color: Colors.white54,
+                                fontSize: 10,
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              tl(buAyToplam),
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 13,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cAccent.withOpacity(.13),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          '${harcamalar.length} kayıt',
+                          style: const TextStyle(
+                            color: cAccent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ),
-      ]);
+        ),
+
+        // KATEGORİ DAĞILIMI
+        sekmeBaslik('Harcama dağılımı'),
+
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: cam(
+            radius: 22,
+            padding: const EdgeInsets.all(18),
+            child: kategorilerim.isEmpty
+                ? const Padding(
+                    padding: EdgeInsets.all(10),
+                    child: Center(
+                      child: Text(
+                        'Henüz harcama bulunmuyor.',
+                        style: TextStyle(color: Colors.white60),
+                      ),
+                    ),
+                  )
+                : Column(
+                    children: [
+                      for (int i = 0;
+                          i < kategorilerim.entries.length;
+                          i++)
+                        Builder(
+                          builder: (context) {
+                            final e =
+                                kategorilerim.entries.elementAt(i);
+
+                            final oran = toplamHarcama > 0
+                                ? e.value / toplamHarcama
+                                : 0.0;
+
+                            final renk =
+                                renkler[i % renkler.length];
+
+                            return Padding(
+                              padding: const EdgeInsets.only(
+                                bottom: 19,
+                              ),
+                              child: Column(
+                                children: [
+                                  Row(
+                                    children: [
+                                      Container(
+                                        width: 36,
+                                        height: 36,
+                                        decoration: BoxDecoration(
+                                          color: renk.withOpacity(.15),
+                                          borderRadius:
+                                              BorderRadius.circular(11),
+                                        ),
+                                        child: Icon(
+                                          kategoriler[e.key] ??
+                                              CupertinoIcons.circle,
+                                          color: renk,
+                                          size: 19,
+                                        ),
+                                      ),
+
+                                      const SizedBox(width: 11),
+
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              e.key,
+                                              style: const TextStyle(
+                                                fontWeight:
+                                                    FontWeight.w600,
+                                                fontSize: 14,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              '%${(oran * 100).toStringAsFixed(0)}',
+                                              style: const TextStyle(
+                                                color: Colors.white54,
+                                                fontSize: 11,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+
+                                      Text(
+                                        tl(e.value),
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+
+                                  const SizedBox(height: 10),
+
+                                  ClipRRect(
+                                    borderRadius:
+                                        BorderRadius.circular(20),
+                                    child: LinearProgressIndicator(
+                                      value: oran,
+                                      minHeight: 7,
+                                      backgroundColor: Colors.white12,
+                                      valueColor:
+                                          AlwaysStoppedAnimation(renk),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+          ),
+        ),
+
+        // TÜM HARCAMALAR
+        sekmeBaslik('Tüm harcamalar'),
+
+        if (sirali.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: cam(
+              padding: const EdgeInsets.all(25),
+              child: const Column(
+                children: [
+                  Icon(
+                    CupertinoIcons.creditcard,
+                    size: 38,
+                    color: cAccent,
+                  ),
+                  SizedBox(height: 12),
+                  Text(
+                    'Henüz harcama eklenmedi.',
+                    style: TextStyle(color: Colors.white60),
+                  ),
+                  SizedBox(height: 6),
+                  Text(
+                    'Yeni harcama eklemek için + butonuna dokun.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white38,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else
+          for (final h in sirali)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+              child: Dismissible(
+                key: ObjectKey(h),
+                direction: DismissDirection.endToStart,
+                background: silArka(),
+
+                onDismissed: (_) {
+                  guncelle(() => harcamalar.remove(h));
+                  FisDeposu.sil(h.fis);
+                },
+
+                child: cam(
+                  radius: 22,
+                  padding: const EdgeInsets.all(15),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: cAccent.withOpacity(.13),
+                          borderRadius: BorderRadius.circular(15),
+                        ),
+                        child: Icon(
+                          kategoriler[h.kategori] ??
+                              CupertinoIcons.square_grid_2x2,
+                          color: cAccent,
+                          size: 23,
+                        ),
+                      ),
+
+                      const SizedBox(width: 13),
+
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment:
+                              CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              h.baslik,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 15,
+                              ),
+                            ),
+
+                            const SizedBox(height: 5),
+
+                            Text(
+                              h.kategori,
+                              style: const TextStyle(
+                                color: Colors.white60,
+                                fontSize: 12,
+                              ),
+                            ),
+
+                            const SizedBox(height: 4),
+
+                            Text(
+                              tarihYaz(h.tarih),
+                              style: const TextStyle(
+                                color: Colors.white38,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      if (h.fis != null)
+                        GestureDetector(
+                          onTap: () => fisGoster(h.fis!),
+                          child: const Padding(
+                            padding: EdgeInsets.only(right: 10),
+                            child: Icon(
+                              CupertinoIcons.doc_text_viewfinder,
+                              color: cAccent,
+                              size: 21,
+                            ),
+                          ),
+                        ),
+
+                      Text(
+                        '-${tl(h.tutar)}',
+                        style: const TextStyle(
+                          color: cPink,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+      ],
+    );
+  }
+
 
   Widget ikon(IconData i, [Color c = cAccent]) => Container(
         width: 44,
