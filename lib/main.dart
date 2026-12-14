@@ -7,9 +7,11 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'veritabani.dart';
 
 // Gerekli paketler:
-// flutter pub add shared_preferences image_picker path_provider
+// flutter pub add shared_preferences image_picker path_provider sqflite path
+// (shared_preferences yalnızca eski veriyi SQLite'a taşımak için duruyor)
 //
 // iOS Info.plist:
 //   NSCameraUsageDescription, NSPhotoLibraryUsageDescription
@@ -36,6 +38,7 @@ class Harcama {
   String? fis; // yalnızca dosya adı (tam yol değil)
   Harcama(this.baslik, this.kategori, this.tutar, this.tarih, [this.fis]);
 
+  // Eski SharedPreferences formatı (yalnızca migrasyon için)
   Map<String, dynamic> toJson() => {
         'b': baslik,
         'k': kategori,
@@ -49,6 +52,22 @@ class Harcama {
         (j['t'] as num).toDouble(),
         DateTime.parse(j['d']),
         j['f'],
+      );
+
+  // SQLite
+  Map<String, dynamic> toMap() => {
+        'baslik': baslik,
+        'kategori': kategori,
+        'tutar': tutar,
+        'tarih': tarih.toIso8601String(),
+        'fis': fis,
+      };
+  factory Harcama.fromMap(Map<String, dynamic> m) => Harcama(
+        m['baslik'],
+        m['kategori'],
+        (m['tutar'] as num).toDouble(),
+        DateTime.parse(m['tarih']),
+        m['fis'],
       );
 }
 
@@ -99,6 +118,7 @@ class Borc {
   DateTime? vade;
   Borc(this.kisi, this.tutar, this.benAlacakliyim, [this.vade]);
 
+  // Eski SharedPreferences formatı (yalnızca migrasyon için)
   Map<String, dynamic> toJson() => {
         'k': kisi,
         't': tutar,
@@ -112,6 +132,21 @@ class Borc {
         j['a'],
         j['v'] == null ? null : DateTime.parse(j['v']),
       )..odendi = j['o'] ?? false;
+
+  // SQLite
+  Map<String, dynamic> toMap() => {
+        'kisi': kisi,
+        'tutar': tutar,
+        'benAlacakliyim': benAlacakliyim ? 1 : 0,
+        'odendi': odendi ? 1 : 0,
+        'vade': vade?.toIso8601String(),
+      };
+  factory Borc.fromMap(Map<String, dynamic> m) => Borc(
+        m['kisi'],
+        (m['tutar'] as num).toDouble(),
+        m['benAlacakliyim'] == 1,
+        m['vade'] == null ? null : DateTime.parse(m['vade']),
+      )..odendi = m['odendi'] == 1;
 }
 
 class Abonelik {
@@ -121,6 +156,7 @@ class Abonelik {
   Color renk;
   Abonelik(this.ad, this.tutar, this.yenilenme, this.renk);
 
+  // Eski SharedPreferences formatı (yalnızca migrasyon için)
   Map<String, dynamic> toJson() => {
         'a': ad,
         't': tutar,
@@ -132,6 +168,20 @@ class Abonelik {
         (j['t'] as num).toDouble(),
         DateTime.parse(j['y']),
         Color(j['r']),
+      );
+
+  // SQLite
+  Map<String, dynamic> toMap() => {
+        'ad': ad,
+        'tutar': tutar,
+        'yenilenme': yenilenme.toIso8601String(),
+        'renk': renk.value,
+      };
+  factory Abonelik.fromMap(Map<String, dynamic> m) => Abonelik(
+        m['ad'],
+        (m['tutar'] as num).toDouble(),
+        DateTime.parse(m['yenilenme']),
+        Color(m['renk']),
       );
 
   int get kalanGun {
@@ -183,7 +233,7 @@ class _AnaState extends State<Ana> {
 
   final _picker = ImagePicker();
 
-  // ---------- KALICI KAYIT ----------
+  // ---------- KALICI KAYIT (SQLite) ----------
   @override
   void initState() {
     super.initState();
@@ -194,36 +244,68 @@ class _AnaState extends State<Ana> {
     try {
       await FisDeposu.baslat();
     } catch (_) {}
+
+    final veri = await Veritabani.instance.yukle();
+    final ayarlar = veri['ayarlar'] as List;
+
+    // 1) DB doluysa oradan oku
+    if (ayarlar.isNotEmpty) {
+      _doldur(veri);
+      return;
+    }
+
+    // 2) DB boş: eski SharedPreferences verisi var mı? (migrasyon)
     final p = await SharedPreferences.getInstance();
     final s = p.getString('veri');
-    if (s == null) return; // ilk açılış: örnek veriler kalsın
-    final m = jsonDecode(s) as Map<String, dynamic>;
+    if (s != null) {
+      final m = jsonDecode(s) as Map<String, dynamic>;
+      if (!mounted) return;
+      setState(() {
+        butce = (m['butce'] as num).toDouble();
+        harcamalar
+          ..clear()
+          ..addAll((m['harcamalar'] as List).map((e) => Harcama.fromJson(e)));
+        borclar
+          ..clear()
+          ..addAll((m['borclar'] as List).map((e) => Borc.fromJson(e)));
+        abonelikler
+          ..clear()
+          ..addAll((m['abonelikler'] as List).map((e) => Abonelik.fromJson(e)));
+      });
+      await veriKaydet(); // SQLite'a yaz
+      await p.remove('veri'); // eskiyi sil
+    } else {
+      // 3) İlk açılış: örnek veriler listede, DB'ye yaz
+      await veriKaydet();
+    }
+
+    FisDeposu.temizle(harcamalar.map((h) => h.fis).whereType<String>().toSet());
+  }
+
+  void _doldur(Map<String, dynamic> v) {
+    final ayar = (v['ayarlar'] as List).first as Map<String, dynamic>;
+    if (!mounted) return;
     setState(() {
-      butce = (m['butce'] as num).toDouble();
+      butce = (ayar['butce'] as num).toDouble();
       harcamalar
         ..clear()
-        ..addAll((m['harcamalar'] as List).map((e) => Harcama.fromJson(e)));
+        ..addAll((v['harcamalar'] as List).map((e) => Harcama.fromMap(e as Map<String, dynamic>)));
       borclar
         ..clear()
-        ..addAll((m['borclar'] as List).map((e) => Borc.fromJson(e)));
+        ..addAll((v['borclar'] as List).map((e) => Borc.fromMap(e as Map<String, dynamic>)));
       abonelikler
         ..clear()
-        ..addAll((m['abonelikler'] as List).map((e) => Abonelik.fromJson(e)));
+        ..addAll((v['abonelikler'] as List).map((e) => Abonelik.fromMap(e as Map<String, dynamic>)));
     });
-    // Hiçbir kayda bağlı olmayan artık fotoğrafları temizle
     FisDeposu.temizle(harcamalar.map((h) => h.fis).whereType<String>().toSet());
   }
 
   Future<void> veriKaydet() async {
-    final p = await SharedPreferences.getInstance();
-    await p.setString(
-      'veri',
-      jsonEncode({
-        'butce': butce,
-        'harcamalar': harcamalar.map((e) => e.toJson()).toList(),
-        'borclar': borclar.map((e) => e.toJson()).toList(),
-        'abonelikler': abonelikler.map((e) => e.toJson()).toList(),
-      }),
+    await Veritabani.instance.kaydet(
+      butce: butce,
+      harcamalar: harcamalar.map((e) => e.toMap()).toList(),
+      borclar: borclar.map((e) => e.toMap()).toList(),
+      abonelikler: abonelikler.map((e) => e.toMap()).toList(),
     );
   }
 
@@ -788,8 +870,6 @@ class _AnaState extends State<Ana> {
       );
 
   // ---------- HARCAMA ----------
-
-  // ---------- HARCAMA ----------
   Widget harcamaSayfasi() {
     final sirali = [...harcamalar]
       ..sort((a, b) => b.tarih.compareTo(a.tarih));
@@ -1234,7 +1314,6 @@ class _AnaState extends State<Ana> {
       ],
     );
   }
-
 
   Widget ikon(IconData i, [Color c = cAccent]) => Container(
         width: 44,
@@ -1725,8 +1804,7 @@ class _AnaState extends State<Ana> {
                 () => tarihSec(vade, (d) => set(() => vade = d), min: DateTime(2020))),
           ]),
         ],
-        () => (v() ?? 0)
-       > 0 && adC.text.trim().isNotEmpty,
+        () => (v() ?? 0) > 0 && adC.text.trim().isNotEmpty,
         () => guncelle(() => borclar.add(Borc(adC.text.trim(), v()!, alacak, vade))),
       );
     } else {
