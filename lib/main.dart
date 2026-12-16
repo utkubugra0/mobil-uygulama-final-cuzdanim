@@ -1,17 +1,17 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:timezone/data/latest_all.dart' as tz_data;
+import 'package:timezone/timezone.dart' as tz;
 import 'veritabani.dart';
 
 // Gerekli paketler:
-// flutter pub add shared_preferences image_picker path_provider sqflite path
-// (shared_preferences yalnızca eski veriyi SQLite'a taşımak için duruyor)
+// flutter pub add image_picker path_provider flutter_local_notifications timezone sqflite path
 //
 // iOS Info.plist:
 //   NSCameraUsageDescription, NSPhotoLibraryUsageDescription
@@ -37,22 +37,6 @@ class Harcama {
   DateTime tarih;
   String? fis; // yalnızca dosya adı (tam yol değil)
   Harcama(this.baslik, this.kategori, this.tutar, this.tarih, [this.fis]);
-
-  // Eski SharedPreferences formatı (yalnızca migrasyon için)
-  Map<String, dynamic> toJson() => {
-        'b': baslik,
-        'k': kategori,
-        't': tutar,
-        'd': tarih.toIso8601String(),
-        'f': fis,
-      };
-  factory Harcama.fromJson(Map<String, dynamic> j) => Harcama(
-        j['b'],
-        j['k'],
-        (j['t'] as num).toDouble(),
-        DateTime.parse(j['d']),
-        j['f'],
-      );
 
   // SQLite
   Map<String, dynamic> toMap() => {
@@ -111,27 +95,88 @@ class FisDeposu {
   }
 }
 
+// Yerel bildirim servisi (abonelik yenileme hatırlatıcıları)
+class Bildirim {
+  static final _p = FlutterLocalNotificationsPlugin();
+  static bool _hazir = false;
+
+  static const _detay = NotificationDetails(
+    android: AndroidNotificationDetails(
+      'abonelik_hatirlatici',
+      'Abonelik hatırlatıcıları',
+      channelDescription: 'Abonelik yenilenmeden önce hatırlatır',
+      importance: Importance.high,
+      priority: Priority.high,
+    ),
+    iOS: DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: true,
+    ),
+  );
+
+  static Future<void> baslat() async {
+    if (_hazir) return;
+    tz_data.initializeTimeZones();
+    tz.setLocalLocation(tz.getLocation('Europe/Istanbul'));
+    await _p.initialize(
+      settings: const InitializationSettings(
+        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        iOS: DarwinInitializationSettings(
+          // İzni kendimiz isteyeceğiz (açılışta değil, uygun anda)
+          requestAlertPermission: false,
+          requestBadgePermission: false,
+          requestSoundPermission: false,
+        ),
+      ),
+    );
+    _hazir = true;
+  }
+
+  // true: izin var, false: reddedildi
+  static Future<bool> izinIste() async {
+    await baslat();
+    bool ok = true;
+    final ios = _p.resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();
+    final android = _p.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    if (ios != null) {
+      ok = await ios.requestPermissions(alert: true, badge: true, sound: true) ?? false;
+    }
+    if (android != null) {
+      ok = await android.requestNotificationsPermission() ?? true;
+    }
+    return ok;
+  }
+
+  static Future<void> hepsiniIptal() async {
+    await baslat();
+    await _p.cancelAll();
+  }
+
+  static Future<void> planla({
+    required int id,
+    required String baslik,
+    required String metin,
+    required tz.TZDateTime zaman,
+  }) async {
+    await _p.zonedSchedule(
+      id: id,
+      title: baslik,
+      body: metin,
+      scheduledDate: zaman,
+      notificationDetails: _detay,
+      // Tam zamanlı alarm izni gerektirmez
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+    );
+  }
+}
+
 class Borc {
   String kisi;
   double tutar;
   bool benAlacakliyim, odendi = false;
   DateTime? vade;
   Borc(this.kisi, this.tutar, this.benAlacakliyim, [this.vade]);
-
-  // Eski SharedPreferences formatı (yalnızca migrasyon için)
-  Map<String, dynamic> toJson() => {
-        'k': kisi,
-        't': tutar,
-        'a': benAlacakliyim,
-        'o': odendi,
-        'v': vade?.toIso8601String(),
-      };
-  factory Borc.fromJson(Map<String, dynamic> j) => Borc(
-        j['k'],
-        (j['t'] as num).toDouble(),
-        j['a'],
-        j['v'] == null ? null : DateTime.parse(j['v']),
-      )..odendi = j['o'] ?? false;
 
   // SQLite
   Map<String, dynamic> toMap() => {
@@ -155,20 +200,6 @@ class Abonelik {
   DateTime yenilenme;
   Color renk;
   Abonelik(this.ad, this.tutar, this.yenilenme, this.renk);
-
-  // Eski SharedPreferences formatı (yalnızca migrasyon için)
-  Map<String, dynamic> toJson() => {
-        'a': ad,
-        't': tutar,
-        'y': yenilenme.toIso8601String(),
-        'r': renk.value,
-      };
-  factory Abonelik.fromJson(Map<String, dynamic> j) => Abonelik(
-        j['a'],
-        (j['t'] as num).toDouble(),
-        DateTime.parse(j['y']),
-        Color(j['r']),
-      );
 
   // SQLite
   Map<String, dynamic> toMap() => {
@@ -216,6 +247,12 @@ class Ana extends StatefulWidget {
 class _AnaState extends State<Ana> {
   int sekme = 0;
   double butce = 25000;
+
+  // Bildirim ayarları
+  bool bildirimAcik = true;
+  int bildirimGun = 1; // yenilenmeden kaç gün önce hatırlat
+  static const _bildirimSaat = 9; // sabah 09:00
+
   final harcamalar = <Harcama>[
     Harcama('Migros', 'Market', 842.5, DateTime.now()),
     Harcama('Akbil', 'Ulaşım', 300, DateTime.now()),
@@ -245,41 +282,41 @@ class _AnaState extends State<Ana> {
       await FisDeposu.baslat();
     } catch (_) {}
 
+    await _bildirimKolonlariniHazirla();
     final veri = await Veritabani.instance.yukle();
     final ayarlar = veri['ayarlar'] as List;
 
-    // 1) DB doluysa oradan oku
     if (ayarlar.isNotEmpty) {
+      // DB doluysa oradan oku
       _doldur(veri);
-      return;
-    }
-
-    // 2) DB boş: eski SharedPreferences verisi var mı? (migrasyon)
-    final p = await SharedPreferences.getInstance();
-    final s = p.getString('veri');
-    if (s != null) {
-      final m = jsonDecode(s) as Map<String, dynamic>;
-      if (!mounted) return;
-      setState(() {
-        butce = (m['butce'] as num).toDouble();
-        harcamalar
-          ..clear()
-          ..addAll((m['harcamalar'] as List).map((e) => Harcama.fromJson(e)));
-        borclar
-          ..clear()
-          ..addAll((m['borclar'] as List).map((e) => Borc.fromJson(e)));
-        abonelikler
-          ..clear()
-          ..addAll((m['abonelikler'] as List).map((e) => Abonelik.fromJson(e)));
-      });
-      await veriKaydet(); // SQLite'a yaz
-      await p.remove('veri'); // eskiyi sil
     } else {
-      // 3) İlk açılış: örnek veriler listede, DB'ye yaz
+      // İlk açılış: örnek veriler listede, DB'ye yaz
       await veriKaydet();
     }
 
+    // Hiçbir kayda bağlı olmayan artık fotoğrafları temizle
     FisDeposu.temizle(harcamalar.map((h) => h.fis).whereType<String>().toSet());
+
+    // ilk açılışta da (örnek verilerle) bildirimleri hazırla
+    bildirimBaslat();
+  }
+
+  Future<void> _bildirimKolonlariniHazirla() async {
+    final db = await Veritabani.instance.database;
+    final kolonlar = (await db.rawQuery('PRAGMA table_info(ayarlar)'))
+        .map((kolon) => kolon['name'])
+        .toSet();
+
+    if (!kolonlar.contains('bildirim')) {
+      await db.execute(
+        'ALTER TABLE ayarlar ADD COLUMN bildirim INTEGER NOT NULL DEFAULT 1',
+      );
+    }
+    if (!kolonlar.contains('bildirim_gun')) {
+      await db.execute(
+        'ALTER TABLE ayarlar ADD COLUMN bildirim_gun INTEGER NOT NULL DEFAULT 1',
+      );
+    }
   }
 
   void _doldur(Map<String, dynamic> v) {
@@ -287,6 +324,8 @@ class _AnaState extends State<Ana> {
     if (!mounted) return;
     setState(() {
       butce = (ayar['butce'] as num).toDouble();
+      bildirimAcik = (ayar['bildirim'] ?? 1) == 1;
+      bildirimGun = (ayar['bildirim_gun'] as num?)?.toInt() ?? 1;
       harcamalar
         ..clear()
         ..addAll((v['harcamalar'] as List).map((e) => Harcama.fromMap(e as Map<String, dynamic>)));
@@ -297,7 +336,6 @@ class _AnaState extends State<Ana> {
         ..clear()
         ..addAll((v['abonelikler'] as List).map((e) => Abonelik.fromMap(e as Map<String, dynamic>)));
     });
-    FisDeposu.temizle(harcamalar.map((h) => h.fis).whereType<String>().toSet());
   }
 
   Future<void> veriKaydet() async {
@@ -307,12 +345,81 @@ class _AnaState extends State<Ana> {
       borclar: borclar.map((e) => e.toMap()).toList(),
       abonelikler: abonelikler.map((e) => e.toMap()).toList(),
     );
+
+    final db = await Veritabani.instance.database;
+    await db.update(
+      'ayarlar',
+      {
+        'bildirim': bildirimAcik ? 1 : 0,
+        'bildirim_gun': bildirimGun,
+      },
+      where: 'id = ?',
+      whereArgs: [1],
+    );
   }
 
-  // setState + otomatik kaydet
+  // setState + otomatik kaydet + bildirimleri yeniden planla
   void guncelle(VoidCallback f) {
     setState(f);
     veriKaydet();
+    bildirimleriPlanla();
+  }
+
+  // ---------- BİLDİRİMLER ----------
+  Future<void> bildirimBaslat() async {
+    try {
+      await Bildirim.baslat();
+      if (bildirimAcik) await Bildirim.izinIste();
+    } catch (_) {}
+    await bildirimleriPlanla();
+  }
+
+  // Tüm abonelikler için: [N gün önce] ve [yenilenme günü] sabah 09:00
+  Future<void> bildirimleriPlanla() async {
+    try {
+      await Bildirim.hepsiniIptal();
+      if (!bildirimAcik) return;
+
+      final simdi = tz.TZDateTime.now(tz.local);
+      for (int i = 0; i < abonelikler.length; i++) {
+        final a = abonelikler[i];
+        final y = a.yenilenme;
+
+        final gunuZaman = tz.TZDateTime(tz.local, y.year, y.month, y.day, _bildirimSaat);
+        final onceZaman = tz.TZDateTime(tz.local, y.year, y.month, y.day - bildirimGun, _bildirimSaat);
+
+        if (bildirimGun > 0 && onceZaman.isAfter(simdi)) {
+          await Bildirim.planla(
+            id: i * 2,
+            baslik: 'Abonelik hatırlatıcısı',
+            metin: '${a.ad} aboneliğin $bildirimGun gün sonra yenilenecek (${tl(a.tutar)}).',
+            zaman: onceZaman,
+          );
+        }
+        if (gunuZaman.isAfter(simdi)) {
+          await Bildirim.planla(
+            id: i * 2 + 1,
+            baslik: 'Bugün yenileniyor',
+            metin: '${a.ad} aboneliğin bugün yenileniyor (${tl(a.tutar)}).',
+            zaman: gunuZaman,
+          );
+        }
+      }
+    } catch (_) {} // bildirim hatası uygulamayı etkilemesin
+  }
+
+  Future<void> bildirimDegistir(bool v) async {
+    if (v) {
+      bool ok = false;
+      try {
+        ok = await Bildirim.izinIste();
+      } catch (_) {}
+      if (!ok) {
+        _mesaj('Bildirim izni kapalı. Ayarlar > CamPara bölümünden açabilirsin.');
+        return;
+      }
+    }
+    guncelle(() => bildirimAcik = v);
   }
 
   double get toplamHarcama => harcamalar.fold(0, (a, b) => a + b.tutar);
@@ -871,22 +978,19 @@ class _AnaState extends State<Ana> {
 
   // ---------- HARCAMA ----------
   Widget harcamaSayfasi() {
-    final sirali = [...harcamalar]
-      ..sort((a, b) => b.tarih.compareTo(a.tarih));
+    final sirali = [...harcamalar]..sort((a, b) => b.tarih.compareTo(a.tarih));
 
     final kategorilerim = <String, double>{};
 
     for (final h in harcamalar) {
-      kategorilerim[h.kategori] =
-          (kategorilerim[h.kategori] ?? 0) + h.tutar;
+      kategorilerim[h.kategori] = (kategorilerim[h.kategori] ?? 0) + h.tutar;
     }
 
-    final buAy = harcamalar.where((h) =>
-        h.tarih.year == DateTime.now().year &&
-        h.tarih.month == DateTime.now().month).toList();
+    final buAy = harcamalar
+        .where((h) => h.tarih.year == DateTime.now().year && h.tarih.month == DateTime.now().month)
+        .toList();
 
-    final buAyToplam =
-        buAy.fold(0.0, (a, b) => a + b.tutar);
+    final buAyToplam = buAy.fold(0.0, (a, b) => a + b.tutar);
 
     final renkler = [
       cAccent,
@@ -900,7 +1004,6 @@ class _AnaState extends State<Ana> {
     return ListView(
       padding: const EdgeInsets.only(bottom: 150),
       children: [
-
         // BAŞLIK
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 25, 24, 22),
@@ -984,9 +1087,7 @@ class _AnaState extends State<Ana> {
                       ),
                     ],
                   ),
-
                   const SizedBox(height: 16),
-
                   FittedBox(
                     fit: BoxFit.scaleDown,
                     child: Text(
@@ -998,16 +1099,12 @@ class _AnaState extends State<Ana> {
                       ),
                     ),
                   ),
-
                   const SizedBox(height: 22),
-
                   Container(
                     height: 1,
                     color: Colors.white.withOpacity(.15),
                   ),
-
                   const SizedBox(height: 17),
-
                   Row(
                     children: [
                       Expanded(
@@ -1032,7 +1129,6 @@ class _AnaState extends State<Ana> {
                           ],
                         ),
                       ),
-
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 13,
@@ -1079,25 +1175,17 @@ class _AnaState extends State<Ana> {
                   )
                 : Column(
                     children: [
-                      for (int i = 0;
-                          i < kategorilerim.entries.length;
-                          i++)
+                      for (int i = 0; i < kategorilerim.entries.length; i++)
                         Builder(
                           builder: (context) {
-                            final e =
-                                kategorilerim.entries.elementAt(i);
+                            final e = kategorilerim.entries.elementAt(i);
 
-                            final oran = toplamHarcama > 0
-                                ? e.value / toplamHarcama
-                                : 0.0;
+                            final oran = toplamHarcama > 0 ? e.value / toplamHarcama : 0.0;
 
-                            final renk =
-                                renkler[i % renkler.length];
+                            final renk = renkler[i % renkler.length];
 
                             return Padding(
-                              padding: const EdgeInsets.only(
-                                bottom: 19,
-                              ),
+                              padding: const EdgeInsets.only(bottom: 19),
                               child: Column(
                                 children: [
                                   Row(
@@ -1107,29 +1195,23 @@ class _AnaState extends State<Ana> {
                                         height: 36,
                                         decoration: BoxDecoration(
                                           color: renk.withOpacity(.15),
-                                          borderRadius:
-                                              BorderRadius.circular(11),
+                                          borderRadius: BorderRadius.circular(11),
                                         ),
                                         child: Icon(
-                                          kategoriler[e.key] ??
-                                              CupertinoIcons.circle,
+                                          kategoriler[e.key] ?? CupertinoIcons.circle,
                                           color: renk,
                                           size: 19,
                                         ),
                                       ),
-
                                       const SizedBox(width: 11),
-
                                       Expanded(
                                         child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
+                                          crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
                                             Text(
                                               e.key,
                                               style: const TextStyle(
-                                                fontWeight:
-                                                    FontWeight.w600,
+                                                fontWeight: FontWeight.w600,
                                                 fontSize: 14,
                                               ),
                                             ),
@@ -1144,7 +1226,6 @@ class _AnaState extends State<Ana> {
                                           ],
                                         ),
                                       ),
-
                                       Text(
                                         tl(e.value),
                                         style: const TextStyle(
@@ -1154,18 +1235,14 @@ class _AnaState extends State<Ana> {
                                       ),
                                     ],
                                   ),
-
                                   const SizedBox(height: 10),
-
                                   ClipRRect(
-                                    borderRadius:
-                                        BorderRadius.circular(20),
+                                    borderRadius: BorderRadius.circular(20),
                                     child: LinearProgressIndicator(
                                       value: oran,
                                       minHeight: 7,
                                       backgroundColor: Colors.white12,
-                                      valueColor:
-                                          AlwaysStoppedAnimation(renk),
+                                      valueColor: AlwaysStoppedAnimation(renk),
                                     ),
                                   ),
                                 ],
@@ -1219,12 +1296,10 @@ class _AnaState extends State<Ana> {
                 key: ObjectKey(h),
                 direction: DismissDirection.endToStart,
                 background: silArka(),
-
                 onDismissed: (_) {
                   guncelle(() => harcamalar.remove(h));
                   FisDeposu.sil(h.fis);
                 },
-
                 child: cam(
                   radius: 22,
                   padding: const EdgeInsets.all(15),
@@ -1238,19 +1313,15 @@ class _AnaState extends State<Ana> {
                           borderRadius: BorderRadius.circular(15),
                         ),
                         child: Icon(
-                          kategoriler[h.kategori] ??
-                              CupertinoIcons.square_grid_2x2,
+                          kategoriler[h.kategori] ?? CupertinoIcons.square_grid_2x2,
                           color: cAccent,
                           size: 23,
                         ),
                       ),
-
                       const SizedBox(width: 13),
-
                       Expanded(
                         child: Column(
-                          crossAxisAlignment:
-                              CrossAxisAlignment.start,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               h.baslik,
@@ -1261,9 +1332,7 @@ class _AnaState extends State<Ana> {
                                 fontSize: 15,
                               ),
                             ),
-
                             const SizedBox(height: 5),
-
                             Text(
                               h.kategori,
                               style: const TextStyle(
@@ -1271,9 +1340,7 @@ class _AnaState extends State<Ana> {
                                 fontSize: 12,
                               ),
                             ),
-
                             const SizedBox(height: 4),
-
                             Text(
                               tarihYaz(h.tarih),
                               style: const TextStyle(
@@ -1284,7 +1351,6 @@ class _AnaState extends State<Ana> {
                           ],
                         ),
                       ),
-
                       if (h.fis != null)
                         GestureDetector(
                           onTap: () => fisGoster(h.fis!),
@@ -1297,7 +1363,6 @@ class _AnaState extends State<Ana> {
                             ),
                           ),
                         ),
-
                       Text(
                         '-${tl(h.tutar)}',
                         style: const TextStyle(
@@ -1453,6 +1518,75 @@ class _AnaState extends State<Ana> {
     );
   }
 
+  // Hatırlatıcı ayar kartı (Abonelik sayfası)
+  Widget hatirlaticiKarti() => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+        child: cam(
+          radius: 22,
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: cAccent.withOpacity(.15),
+                      borderRadius: BorderRadius.circular(13),
+                    ),
+                    child: const Icon(CupertinoIcons.bell_fill, color: cAccent, size: 20),
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Yenileme hatırlatıcısı',
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                        ),
+                        SizedBox(height: 3),
+                        Text(
+                          'Sabah 09:00\'da bildirim gönderir',
+                          style: TextStyle(color: Colors.white54, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  CupertinoSwitch(
+                    value: bildirimAcik,
+                    activeTrackColor: cAccent,
+                    onChanged: bildirimDegistir,
+                  ),
+                ],
+              ),
+              if (bildirimAcik) ...[
+                const SizedBox(height: 16),
+                const Text(
+                  'Kaç gün önce haber verilsin?',
+                  style: TextStyle(color: Colors.white60, fontSize: 13),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  runSpacing: 8,
+                  children: [
+                    for (final g in const [1, 2, 3, 7])
+                      chip(null, '$g gün', bildirimGun == g, () => guncelle(() => bildirimGun = g)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  'Yenilenme günü ayrıca bir hatırlatma daha gelir.',
+                  style: TextStyle(color: Colors.white38, fontSize: 11),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+
   Widget aboSayfasi() {
     final l = [...abonelikler]..sort((a, b) => a.kalanGun.compareTo(b.kalanGun));
 
@@ -1602,6 +1736,9 @@ class _AnaState extends State<Ana> {
             ),
           ),
         ),
+
+        // HATIRLATICI AYARI
+        hatirlaticiKarti(),
 
         // YAKLAŞAN ÖDEMELER
         sekmeBaslik('Yaklaşan ödemeler'),
@@ -1936,8 +2073,9 @@ class _AnaState extends State<Ana> {
                   ),
                   CupertinoButton(
                     padding: const EdgeInsets.only(left: 10),
+                    minimumSize: Size.zero,
                     onPressed: kaldir,
-                    child: const Icon(CupertinoIcons.xmark_circle_fill, color: Colors.white38, size: 20), minimumSize: Size(0, 0),
+                    child: const Icon(CupertinoIcons.xmark_circle_fill, color: Colors.white38, size: 20),
                   ),
                 ] else
                   const Text('Ekle', style: TextStyle(color: cAccent, fontWeight: FontWeight.w600)),
