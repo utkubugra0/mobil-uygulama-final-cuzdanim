@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/cupertino.dart';
@@ -15,6 +16,9 @@ import 'veritabani.dart';
 //
 // iOS Info.plist:
 //   NSCameraUsageDescription, NSPhotoLibraryUsageDescription
+// Android AndroidManifest.xml:
+//   <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+//   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
 void main() => runApp(const CamPara());
 
 const cBg1 = Color(0xFF0B1026);
@@ -95,7 +99,58 @@ class FisDeposu {
   }
 }
 
-// Yerel bildirim servisi (abonelik yenileme hatırlatıcıları)
+// ---------- BİLDİRİM AYARLARI (kalıcı) ----------
+class BildirimAyar {
+  BildirimAyar();
+
+  bool acik = true; // ana şalter
+  int saat = 9, dakika = 0; // bildirim saati
+  Set<int> gunler = {0, 1}; // abonelik için: 0 = yenilenme günü, n = n gün önce
+  bool borc = true; // borç / alacak vadeleri
+  bool butce = true; // bütçe uyarıları
+  Set<String> sessiz = {}; // bildirimi kapatılan abonelik adları
+
+  // Bütçe uyarısının aynı ay içinde tekrar tekrar gelmemesi için
+  String butceAy = '';
+  int butceSeviye = 0; // 0: normal, 1: %80, 2: %100
+
+  Map<String, dynamic> toJson() => {
+        'acik': acik,
+        'saat': saat,
+        'dakika': dakika,
+        'gunler': gunler.toList(),
+        'borc': borc,
+        'butce': butce,
+        'sessiz': sessiz.toList(),
+        'butceAy': butceAy,
+        'butceSeviye': butceSeviye,
+      };
+
+  factory BildirimAyar.fromJson(Map<String, dynamic> m) {
+    final a = BildirimAyar()
+      ..acik = (m['acik'] as bool?) ?? true
+      ..saat = (m['saat'] as num?)?.toInt() ?? 9
+      ..dakika = (m['dakika'] as num?)?.toInt() ?? 0
+      ..borc = (m['borc'] as bool?) ?? true
+      ..butce = (m['butce'] as bool?) ?? true
+      ..butceAy = (m['butceAy'] as String?) ?? ''
+      ..butceSeviye = (m['butceSeviye'] as num?)?.toInt() ?? 0;
+    final g = (m['gunler'] as List?)?.map((e) => (e as num).toInt()).toSet();
+    a.gunler = (g == null || g.isEmpty) ? {0, 1} : g;
+    a.sessiz = (m['sessiz'] as List?)?.map((e) => e.toString()).toSet() ?? <String>{};
+    return a;
+  }
+}
+
+// Planlanacak tek bir bildirim
+class _Plan {
+  final int id;
+  final String baslik, metin;
+  final tz.TZDateTime zaman;
+  _Plan(this.id, this.baslik, this.metin, this.zaman);
+}
+
+// Yerel bildirim servisi
 class Bildirim {
   static final _p = FlutterLocalNotificationsPlugin();
   static bool _hazir = false;
@@ -103,8 +158,8 @@ class Bildirim {
   static const _detay = NotificationDetails(
     android: AndroidNotificationDetails(
       'abonelik_hatirlatici',
-      'Abonelik hatırlatıcıları',
-      channelDescription: 'Abonelik yenilenmeden önce hatırlatır',
+      'Hatırlatıcılar',
+      channelDescription: 'Abonelik, borç ve bütçe hatırlatıcıları',
       importance: Importance.high,
       priority: Priority.high,
     ),
@@ -153,21 +208,24 @@ class Bildirim {
     await _p.cancelAll();
   }
 
-  static Future<void> planla({
-    required int id,
-    required String baslik,
-    required String metin,
-    required tz.TZDateTime zaman,
-  }) async {
+  static Future<void> planla(_Plan p) async {
     await _p.zonedSchedule(
-      id: id,
-      title: baslik,
-      body: metin,
-      scheduledDate: zaman,
+      id: p.id,
+      title: p.baslik,
+      body: p.metin,
+      scheduledDate: p.zaman,
       notificationDetails: _detay,
       // Tam zamanlı alarm izni gerektirmez
       androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
     );
+  }
+
+  // Anında bildirim (bütçe uyarısı / test)
+  static Future<void> hemen(int id, String baslik, String metin) async {
+    try {
+      await baslat();
+      await _p.show(id: id, title: baslik, body: metin, notificationDetails: _detay);
+    } catch (_) {}
   }
 }
 
@@ -244,14 +302,20 @@ class Ana extends StatefulWidget {
   State<Ana> createState() => _AnaState();
 }
 
-class _AnaState extends State<Ana> {
+class _AnaState extends State<Ana> with WidgetsBindingObserver {
   int sekme = 0;
   double butce = 25000;
 
   // Bildirim ayarları
-  bool bildirimAcik = true;
-  int bildirimGun = 1; // yenilenmeden kaç gün önce hatırlat
-  static const _bildirimSaat = 9; // sabah 09:00
+  BildirimAyar bAyar = BildirimAyar();
+  bool get bildirimAcik => bAyar.acik;
+  int planliSayi = 0; // şu an planlanmış bildirim sayısı
+  bool _yuklendi = false;
+  VoidCallback? _panelSet; // açık ayar panelini yenilemek için
+
+  // Abonelik hatırlatma seçenekleri: 0 = yenilenme günü, n = n gün önce
+  static const _gunSecenek = [0, 1, 2, 3, 7];
+  static const _maxPlan = 60; // iOS en fazla 64 bekleyen bildirim tutar
 
   final harcamalar = <Harcama>[
     Harcama('Migros', 'Market', 842.5, DateTime.now()),
@@ -274,7 +338,24 @@ class _AnaState extends State<Ana> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     yukle();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Uygulama arka plandan dönünce: geçen abonelikleri bir sonraki aya taşı + yeniden planla
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _yuklendi) {
+      if (_yenilenmeleriIlerlet()) veriKaydet();
+      if (mounted) setState(() {});
+      bildirimleriPlanla();
+    }
   }
 
   Future<void> yukle() async {
@@ -293,6 +374,13 @@ class _AnaState extends State<Ana> {
       // İlk açılış: örnek veriler listede, DB'ye yaz
       await veriKaydet();
     }
+
+    // Tarihi geçen abonelikleri otomatik bir sonraki aya taşı
+    if (_yenilenmeleriIlerlet()) {
+      if (mounted) setState(() {});
+      await veriKaydet();
+    }
+    _yuklendi = true;
 
     // Hiçbir kayda bağlı olmayan artık fotoğrafları temizle
     FisDeposu.temizle(harcamalar.map((h) => h.fis).whereType<String>().toSet());
@@ -317,15 +405,34 @@ class _AnaState extends State<Ana> {
         'ALTER TABLE ayarlar ADD COLUMN bildirim_gun INTEGER NOT NULL DEFAULT 1',
       );
     }
+    if (!kolonlar.contains('bildirim_json')) {
+      await db.execute('ALTER TABLE ayarlar ADD COLUMN bildirim_json TEXT');
+    }
   }
 
   void _doldur(Map<String, dynamic> v) {
     final ayar = (v['ayarlar'] as List).first as Map<String, dynamic>;
     if (!mounted) return;
+
+    // Yeni ayarlar JSON'da; yoksa eski sütunlardan türet
+    BildirimAyar yeni;
+    final js = ayar['bildirim_json'];
+    try {
+      if (js is String && js.isNotEmpty) {
+        yeni = BildirimAyar.fromJson(jsonDecode(js) as Map<String, dynamic>);
+      } else {
+        final gun = (ayar['bildirim_gun'] as num?)?.toInt() ?? 1;
+        yeni = BildirimAyar()
+          ..acik = (ayar['bildirim'] ?? 1) == 1
+          ..gunler = {0, if (_gunSecenek.contains(gun) && gun > 0) gun else 1};
+      }
+    } catch (_) {
+      yeni = BildirimAyar();
+    }
+
     setState(() {
       butce = (ayar['butce'] as num).toDouble();
-      bildirimAcik = (ayar['bildirim'] ?? 1) == 1;
-      bildirimGun = (ayar['bildirim_gun'] as num?)?.toInt() ?? 1;
+      bAyar = yeni;
       harcamalar
         ..clear()
         ..addAll((v['harcamalar'] as List).map((e) => Harcama.fromMap(e as Map<String, dynamic>)));
@@ -347,65 +454,170 @@ class _AnaState extends State<Ana> {
     );
 
     final db = await Veritabani.instance.database;
+    final onceki = bAyar.gunler.where((g) => g > 0).toList()..sort();
     await db.update(
       'ayarlar',
       {
-        'bildirim': bildirimAcik ? 1 : 0,
-        'bildirim_gun': bildirimGun,
+        'bildirim': bAyar.acik ? 1 : 0,
+        'bildirim_gun': onceki.isEmpty ? 1 : onceki.first,
+        'bildirim_json': jsonEncode(bAyar.toJson()),
       },
       where: 'id = ?',
       whereArgs: [1],
     );
   }
 
-  // setState + otomatik kaydet + bildirimleri yeniden planla
+  // setState + otomatik kaydet + bütçe kontrolü + bildirimleri yeniden planla
   void guncelle(VoidCallback f) {
     setState(f);
+    _butceKontrol();
     veriKaydet();
     bildirimleriPlanla();
   }
 
+  // ---------- ABONELİK TARİHİ: OTOMATİK AYLIK YENİLEME ----------
+  DateTime _ayEkle(DateTime d) {
+    final y = d.month == 12 ? d.year + 1 : d.year;
+    final m = d.month == 12 ? 1 : d.month + 1;
+    final sonGun = DateTime(y, m + 1, 0).day;
+    return DateTime(y, m, d.day > sonGun ? sonGun : d.day);
+  }
+
+  // Yenilenme tarihi geçmiş abonelikleri bir sonraki aya taşır. Değişen olduysa true.
+  bool _yenilenmeleriIlerlet() {
+    bool degisti = false;
+    for (final a in abonelikler) {
+      int guvenlik = 0;
+      while (a.kalanGun < 0 && guvenlik++ < 240) {
+        a.yenilenme = _ayEkle(a.yenilenme);
+        degisti = true;
+      }
+    }
+    return degisti;
+  }
+
   // ---------- BİLDİRİMLER ----------
+  String get saatYazi =>
+      '${bAyar.saat.toString().padLeft(2, '0')}:${bAyar.dakika.toString().padLeft(2, '0')}';
+
   Future<void> bildirimBaslat() async {
     try {
       await Bildirim.baslat();
-      if (bildirimAcik) await Bildirim.izinIste();
+      if (bAyar.acik) await Bildirim.izinIste();
     } catch (_) {}
     await bildirimleriPlanla();
   }
 
-  // Tüm abonelikler için: [N gün önce] ve [yenilenme günü] sabah 09:00
+  // Aynı anda iki planlama çakışmasın
+  bool _planMesgul = false, _planTekrar = false;
+
   Future<void> bildirimleriPlanla() async {
+    if (_planMesgul) {
+      _planTekrar = true;
+      return;
+    }
+    _planMesgul = true;
+    try {
+      do {
+        _planTekrar = false;
+        await _planIc();
+      } while (_planTekrar);
+    } finally {
+      _planMesgul = false;
+    }
+  }
+
+  tz.TZDateTime _zaman(DateTime gun, int once) {
+    final b = DateTime(gun.year, gun.month, gun.day).subtract(Duration(days: once));
+    return tz.TZDateTime(tz.local, b.year, b.month, b.day, bAyar.saat, bAyar.dakika);
+  }
+
+  String _nGunMetni(int n) => n == 0 ? 'bugün' : (n == 1 ? 'yarın' : '$n gün sonra');
+
+  Future<void> _planIc() async {
     try {
       await Bildirim.hepsiniIptal();
-      if (!bildirimAcik) return;
+      if (!bAyar.acik) {
+        if (mounted) setState(() => planliSayi = 0);
+        _panelSet?.call();
+        return;
+      }
 
       final simdi = tz.TZDateTime.now(tz.local);
+      final liste = <_Plan>[];
+
+      // 1) Abonelikler: seçilen günlerde (yenilenme günü ve/veya N gün önce)
       for (int i = 0; i < abonelikler.length; i++) {
         final a = abonelikler[i];
-        final y = a.yenilenme;
-
-        final gunuZaman = tz.TZDateTime(tz.local, y.year, y.month, y.day, _bildirimSaat);
-        final onceZaman = tz.TZDateTime(tz.local, y.year, y.month, y.day - bildirimGun, _bildirimSaat);
-
-        if (bildirimGun > 0 && onceZaman.isAfter(simdi)) {
-          await Bildirim.planla(
-            id: i * 2,
-            baslik: 'Abonelik hatırlatıcısı',
-            metin: '${a.ad} aboneliğin $bildirimGun gün sonra yenilenecek (${tl(a.tutar)}).',
-            zaman: onceZaman,
-          );
-        }
-        if (gunuZaman.isAfter(simdi)) {
-          await Bildirim.planla(
-            id: i * 2 + 1,
-            baslik: 'Bugün yenileniyor',
-            metin: '${a.ad} aboneliğin bugün yenileniyor (${tl(a.tutar)}).',
-            zaman: gunuZaman,
-          );
+        if (bAyar.sessiz.contains(a.ad)) continue;
+        for (final n in bAyar.gunler) {
+          final idx = _gunSecenek.indexOf(n);
+          if (idx < 0) continue;
+          final z = _zaman(a.yenilenme, n);
+          if (!z.isAfter(simdi)) continue;
+          liste.add(_Plan(
+            i * 10 + idx,
+            n == 0 ? 'Bugün yenileniyor' : 'Abonelik hatırlatıcısı',
+            n == 0
+                ? '${a.ad} aboneliğin bugün yenileniyor (${tl(a.tutar)}).'
+                : '${a.ad} aboneliğin ${_nGunMetni(n)} yenilenecek (${tl(a.tutar)}).',
+            z,
+          ));
         }
       }
+
+      // 2) Borç / alacak vadeleri: vade günü ve 1 gün önce (ödenmemişler)
+      if (bAyar.borc) {
+        for (int i = 0; i < borclar.length; i++) {
+          final b = borclar[i];
+          if (b.odendi || b.vade == null) continue;
+          for (final n in const [0, 1]) {
+            final z = _zaman(b.vade!, n);
+            if (!z.isAfter(simdi)) continue;
+            liste.add(_Plan(
+              5000 + i * 2 + n,
+              b.benAlacakliyim ? 'Alacak vadesi' : 'Borç ödeme günü',
+              b.benAlacakliyim
+                  ? '${b.kisi} kişisinden ${tl(b.tutar)} alacağının vadesi ${_nGunMetni(n)}.'
+                  : '${b.kisi} borcunun (${tl(b.tutar)}) vadesi ${_nGunMetni(n)}.',
+              z,
+            ));
+          }
+        }
+      }
+
+      // En yakın olanları öncele, işletim sistemi sınırını aşma
+      liste.sort((x, y) => x.zaman.compareTo(y.zaman));
+      final secilen = liste.take(_maxPlan).toList();
+      for (final p in secilen) {
+        await Bildirim.planla(p);
+      }
+      if (mounted) setState(() => planliSayi = secilen.length);
+      _panelSet?.call();
     } catch (_) {} // bildirim hatası uygulamayı etkilemesin
+  }
+
+  // Bütçe eşiği (%80 / %100) aşılınca anında uyarır; ay başına seviye başına bir kez
+  void _butceKontrol() {
+    if (!bAyar.acik || !bAyar.butce || butce <= 0) return;
+    final n = DateTime.now();
+    final ay = '${n.year}-${n.month}';
+    if (bAyar.butceAy != ay) {
+      bAyar.butceAy = ay;
+      bAyar.butceSeviye = 0;
+    }
+    final oran = harcanan / butce;
+    final seviye = oran >= 1 ? 2 : (oran >= .8 ? 1 : 0);
+    if (seviye > bAyar.butceSeviye) {
+      Bildirim.hemen(
+        9000 + seviye,
+        seviye == 2 ? 'Bütçeni aştın!' : 'Bütçe uyarısı',
+        seviye == 2
+            ? 'Aylık bütçen (${tl(butce)}) doldu. Harcamalarına dikkat et.'
+            : 'Bütçenin %${(oran * 100).toStringAsFixed(0)} kadarını kullandın.',
+      );
+    }
+    bAyar.butceSeviye = seviye;
   }
 
   Future<void> bildirimDegistir(bool v) async {
@@ -419,7 +631,19 @@ class _AnaState extends State<Ana> {
         return;
       }
     }
-    guncelle(() => bildirimAcik = v);
+    guncelle(() => bAyar.acik = v);
+  }
+
+  Future<void> testBildirimi() async {
+    bool ok = false;
+    try {
+      ok = await Bildirim.izinIste();
+    } catch (_) {}
+    if (!ok) {
+      _mesaj('Bildirim izni kapalı. Ayarlar > CamPara bölümünden açabilirsin.');
+      return;
+    }
+    await Bildirim.hemen(9999, 'CamPara', 'Bildirimler düzgün çalışıyor 🎉');
   }
 
   double get toplamHarcama => harcamalar.fold(0, (a, b) => a + b.tutar);
@@ -454,6 +678,59 @@ class _AnaState extends State<Ana> {
               child: KeyedSubtree(key: ValueKey(sekme), child: sayfalar[sekme]),
             ),
           ),
+          // SAĞ ÜST: bildirim merkezi ikonu (planlı bildirim sayısı rozetiyle)
+          Positioned(
+            top: 0,
+            right: 0,
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 12, right: 18),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: bildirimAyarlari,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      cam(
+                        radius: 16,
+                        child: SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: Icon(
+                            bildirimAcik ? CupertinoIcons.bell_fill : CupertinoIcons.bell_slash_fill,
+                            size: 20,
+                            color: bildirimAcik ? cAccent : Colors.white54,
+                          ),
+                        ),
+                      ),
+                      if (bildirimAcik && planliSayi > 0)
+                        Positioned(
+                          top: -4,
+                          right: -4,
+                          child: Container(
+                            constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+                            padding: const EdgeInsets.symmetric(horizontal: 5),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: cPink,
+                              borderRadius: BorderRadius.circular(9),
+                            ),
+                            child: Text(
+                              '$planliSayi',
+                              style: const TextStyle(
+                                color: Color(0xFF0B1026),
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
         ]),
       ),
       floatingActionButton: sekme == 0
@@ -475,7 +752,7 @@ class _AnaState extends State<Ana> {
               nav(0, CupertinoIcons.chart_pie_fill, 'Özet'),
               nav(1, CupertinoIcons.creditcard_fill, 'Harcama'),
               nav(2, CupertinoIcons.arrow_right_arrow_left, 'Borç'),
-              nav(3, CupertinoIcons.bell_fill, 'Abonelik'),
+              nav(3, CupertinoIcons.repeat, 'Abonelik'),
             ],
           ),
         ),
@@ -537,6 +814,288 @@ class _AnaState extends State<Ana> {
           if (alt != null) Text(alt, style: const TextStyle(color: Colors.white60, fontSize: 15)),
         ]),
       );
+
+  // ---------- BİLDİRİM MERKEZİ (sağ üst zil ikonuna basınca) ----------
+  void bildirimAyarlari() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black54,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, set) {
+        _panelSet = () {
+          if (ctx.mounted) set(() {});
+        };
+
+        // Ayarı değiştir + kaydet + yeniden planla + paneli yenile
+        void degis(VoidCallback f) {
+          guncelle(f);
+          set(() {});
+        }
+
+        final acik = bAyar.acik;
+
+        return ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 40, sigmaY: 40),
+            child: Container(
+              width: double.infinity,
+              constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * .9),
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [const Color(0xFF2A1F5C).withOpacity(.88), const Color(0xFF120D30).withOpacity(.95)],
+                ),
+                border: Border(top: BorderSide(color: Colors.white.withOpacity(.25))),
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.only(bottom: 32),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 38,
+                        height: 5,
+                        decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(3)),
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    const Text(
+                      'Bildirimler',
+                      style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800, letterSpacing: -.6),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      acik ? 'Şu an $planliSayi bildirim planlı.' : 'Tüm bildirimler kapalı.',
+                      style: const TextStyle(color: Colors.white54, fontSize: 13),
+                    ),
+                    const SizedBox(height: 18),
+
+                    // ANA ŞALTER
+                    grup([
+                      anahtarSatiri(
+                        CupertinoIcons.bell_fill,
+                        'Bildirimlere izin ver',
+                        'Hepsini tek yerden aç / kapat',
+                        acik,
+                        (v) async {
+                          await bildirimDegistir(v);
+                          if (ctx.mounted) set(() {});
+                        },
+                      ),
+                    ]),
+
+                    if (acik) ...[
+                      // NE ZAMAN
+                      etiket('NE ZAMAN?'),
+                      grup([
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => saatSec(() => set(() {})),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            child: Row(children: [
+                              const Icon(CupertinoIcons.clock_fill, size: 20, color: cAccent),
+                              const SizedBox(width: 14),
+                              const Expanded(child: Text('Hatırlatma saati', style: TextStyle(fontSize: 16))),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: cAccent.withOpacity(.16),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(saatYazi,
+                                    style: const TextStyle(
+                                        color: cAccent, fontWeight: FontWeight.w700, fontSize: 15)),
+                              ),
+                            ]),
+                          ),
+                        ),
+                      ]),
+
+                      // ABONELİK GÜNLERİ (çoklu seçim)
+                      etiket('ABONELİK YENİLENMESİ İÇİN'),
+                      Wrap(
+                        runSpacing: 8,
+                        children: [
+                          for (final n in _gunSecenek)
+                            chip(
+                              null,
+                              n == 0 ? 'Yenilenme günü' : '$n gün önce',
+                              bAyar.gunler.contains(n),
+                              () {
+                                if (bAyar.gunler.contains(n)) {
+                                  if (bAyar.gunler.length > 1) degis(() => bAyar.gunler.remove(n));
+                                } else {
+                                  degis(() => bAyar.gunler.add(n));
+                                }
+                              },
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Birden fazla seçebilirsin. En az biri açık kalmalı.',
+                        style: TextStyle(color: Colors.white38, fontSize: 11),
+                      ),
+
+                      // NELERİ HATIRLATAYIM
+                      etiket('NELERİ HATIRLATAYIM?'),
+                      grup([
+                        anahtarSatiri(
+                          CupertinoIcons.arrow_right_arrow_left,
+                          'Borç ve alacak vadeleri',
+                          'Vade günü ve 1 gün öncesi',
+                          bAyar.borc,
+                          (v) => degis(() => bAyar.borc = v),
+                          renk: cPink,
+                        ),
+                        anahtarSatiri(
+                          CupertinoIcons.exclamationmark_triangle_fill,
+                          'Bütçe uyarıları',
+                          '%80 ve %100\'e ulaşınca anında',
+                          bAyar.butce,
+                          (v) => degis(() => bAyar.butce = v),
+                          renk: const Color(0xFFFFC66D),
+                        ),
+                      ]),
+
+                      // ABONELİK BAZLI
+                      etiket('ABONELİKLER'),
+                      if (abonelikler.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.only(left: 4),
+                          child: Text('Henüz abonelik yok.', style: TextStyle(color: Colors.white38, fontSize: 13)),
+                        )
+                      else
+                        grup([
+                          for (final a in abonelikler)
+                            anahtarSatiri(
+                              CupertinoIcons.repeat,
+                              a.ad,
+                              '${tl(a.tutar)} · ${tarihYaz(a.yenilenme)}',
+                              !bAyar.sessiz.contains(a.ad),
+                              (v) => degis(() => v ? bAyar.sessiz.remove(a.ad) : bAyar.sessiz.add(a.ad)),
+                              renk: a.renk,
+                            ),
+                        ]),
+
+                      // TEST
+                      const SizedBox(height: 22),
+                      GestureDetector(
+                        onTap: testBildirimi,
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          decoration: BoxDecoration(
+                            color: cAccent.withOpacity(.14),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: cAccent.withOpacity(.35)),
+                          ),
+                          child: const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(CupertinoIcons.paperplane_fill, size: 16, color: cAccent),
+                              SizedBox(width: 8),
+                              Text('Test bildirimi gönder',
+                                  style: TextStyle(color: cAccent, fontWeight: FontWeight.w700, fontSize: 15)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      }),
+    ).whenComplete(() => _panelSet = null);
+  }
+
+  // Ayar paneli satırı: ikon + başlık + alt metin + anahtar
+  Widget anahtarSatiri(IconData ic, String baslik, String alt, bool v, ValueChanged<bool> onChanged,
+          {Color renk = cAccent}) =>
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(color: renk.withOpacity(.16), borderRadius: BorderRadius.circular(11)),
+            child: Icon(ic, size: 18, color: renk),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(baslik,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 2),
+              Text(alt, style: const TextStyle(color: Colors.white54, fontSize: 12)),
+            ]),
+          ),
+          CupertinoSwitch(value: v, activeTrackColor: cAccent, onChanged: onChanged),
+        ]),
+      );
+
+  // Saat seçici (tekerlekli, 24 saat)
+  Future<void> saatSec(VoidCallback panelYenile) {
+    DateTime secili = DateTime(2020, 1, 1, bAyar.saat, bAyar.dakika);
+    return showCupertinoModalPopup(
+      context: context,
+      builder: (ctx) => Material(
+        type: MaterialType.transparency,
+        child: ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 40, sigmaY: 40),
+            child: Container(
+              height: 330,
+              color: const Color(0xFF1B1440).withOpacity(.92),
+              child: Column(children: [
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: CupertinoButton(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Tamam',
+                        style: TextStyle(color: cAccent, fontWeight: FontWeight.w700, fontSize: 17)),
+                  ),
+                ),
+                Expanded(
+                  child: CupertinoTheme(
+                    data: const CupertinoThemeData(brightness: Brightness.dark),
+                    child: CupertinoDatePicker(
+                      mode: CupertinoDatePickerMode.time,
+                      use24hFormat: true,
+                      initialDateTime: secili,
+                      onDateTimeChanged: (d) => secili = d,
+                    ),
+                  ),
+                ),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    ).then((_) {
+      if (secili.hour != bAyar.saat || secili.minute != bAyar.dakika) {
+        guncelle(() {
+          bAyar.saat = secili.hour;
+          bAyar.dakika = secili.minute;
+        });
+        panelYenile();
+      }
+    });
+  }
 
   // ---------- ÖZET ----------
   Widget ozet() {
@@ -1422,7 +1981,9 @@ class _AnaState extends State<Ana> {
                                   fontWeight: FontWeight.w600,
                                   fontSize: 16,
                                   decoration: borclar[i].odendi ? TextDecoration.lineThrough : null)),
-                          Text(borclar[i].benAlacakliyim ? 'Sana borçlu' : 'Sen borçlusun',
+                          Text(
+                              '${borclar[i].benAlacakliyim ? 'Sana borçlu' : 'Sen borçlusun'}'
+                              '${borclar[i].vade != null ? ' · Vade: ${tarihYaz(borclar[i].vade!)}' : ''}',
                               style: const TextStyle(color: Colors.white60, fontSize: 13)),
                         ]),
                       ),
@@ -1439,6 +2000,7 @@ class _AnaState extends State<Ana> {
   Widget aboKart(Abonelik a) {
     final g = a.kalanGun;
     final acil = g <= 3;
+    final sessiz = !bAyar.acik || bAyar.sessiz.contains(a.ad);
 
     return Dismissible(
       key: ObjectKey(a),
@@ -1512,80 +2074,31 @@ class _AnaState extends State<Ana> {
                 ),
               ],
             ),
+            const SizedBox(width: 6),
+            // Bu aboneliğin bildirimini aç/kapat
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                if (!bAyar.acik) {
+                  bildirimAyarlari();
+                  return;
+                }
+                guncelle(() => bAyar.sessiz.contains(a.ad) ? bAyar.sessiz.remove(a.ad) : bAyar.sessiz.add(a.ad));
+              },
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Icon(
+                  sessiz ? CupertinoIcons.bell_slash : CupertinoIcons.bell_fill,
+                  size: 18,
+                  color: sessiz ? Colors.white38 : cAccent,
+                ),
+              ),
+            ),
           ],
         ),
       ),
     );
   }
-
-  // Hatırlatıcı ayar kartı (Abonelik sayfası)
-  Widget hatirlaticiKarti() => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-        child: cam(
-          radius: 22,
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: cAccent.withOpacity(.15),
-                      borderRadius: BorderRadius.circular(13),
-                    ),
-                    child: const Icon(CupertinoIcons.bell_fill, color: cAccent, size: 20),
-                  ),
-                  const SizedBox(width: 12),
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Yenileme hatırlatıcısı',
-                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                        ),
-                        SizedBox(height: 3),
-                        Text(
-                          'Sabah 09:00\'da bildirim gönderir',
-                          style: TextStyle(color: Colors.white54, fontSize: 12),
-                        ),
-                      ],
-                    ),
-                  ),
-                  CupertinoSwitch(
-                    value: bildirimAcik,
-                    activeTrackColor: cAccent,
-                    onChanged: bildirimDegistir,
-                  ),
-                ],
-              ),
-              if (bildirimAcik) ...[
-                const SizedBox(height: 16),
-                const Text(
-                  'Kaç gün önce haber verilsin?',
-                  style: TextStyle(color: Colors.white60, fontSize: 13),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  runSpacing: 8,
-                  children: [
-                    for (final g in const [1, 2, 3, 7])
-                      chip(null, '$g gün', bildirimGun == g, () => guncelle(() => bildirimGun = g)),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                const Text(
-                  'Yenilenme günü ayrıca bir hatırlatma daha gelir.',
-                  style: TextStyle(color: Colors.white38, fontSize: 11),
-                ),
-              ],
-            ],
-          ),
-        ),
-      );
 
   Widget aboSayfasi() {
     final l = [...abonelikler]..sort((a, b) => a.kalanGun.compareTo(b.kalanGun));
@@ -1736,9 +2249,6 @@ class _AnaState extends State<Ana> {
             ),
           ),
         ),
-
-        // HATIRLATICI AYARI
-        hatirlaticiKarti(),
 
         // YAKLAŞAN ÖDEMELER
         sekmeBaslik('Yaklaşan ödemeler'),
@@ -1953,7 +2463,7 @@ class _AnaState extends State<Ana> {
         (set) => [
           tutarAlani(tutarC, set, 'Aylık tutar (₺)'),
           grup([
-            metinSatiri(CupertinoIcons.bell_fill, 'Servis', adC, set),
+            metinSatiri(CupertinoIcons.repeat, 'Servis', adC, set),
             tarihSatiri(CupertinoIcons.calendar, 'Yenilenme', yenilenme,
                 () => tarihSec(yenilenme, (d) => set(() => yenilenme = d), min: DateTime.now())),
           ]),
