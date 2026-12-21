@@ -1954,47 +1954,418 @@ class _AnaState extends State<Ana> with WidgetsBindingObserver {
       );
 
   // ---------- BORÇ ----------
-  Widget borcSayfasi() => ListView(padding: const EdgeInsets.only(bottom: 140), children: [
-        baslik('Borçlar', 'Dokunarak ödendi olarak işaretle'),
-        for (int i = 0; i < borclar.length; i++)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-            child: Dismissible(
-              key: ObjectKey(borclar[i]),
-              direction: DismissDirection.endToStart,
-              background: silArka(),
-              onDismissed: (_) => guncelle(() => borclar.removeAt(i)),
-              child: GestureDetector(
-                onTap: () => guncelle(() => borclar[i].odendi = !borclar[i].odendi),
-                child: Opacity(
-                  opacity: borclar[i].odendi ? .45 : 1,
-                  child: cam(
-                    padding: const EdgeInsets.all(14),
-                    child: Row(children: [
-                      ikon(borclar[i].benAlacakliyim ? CupertinoIcons.arrow_down_left : CupertinoIcons.arrow_up_right,
-                          borclar[i].benAlacakliyim ? cAccent : cPink),
+// ---------- BORÇ ----------
+  int _borcFiltre = 0; // 0: tümü, 1: alacak, 2: borç
+
+  int? _gunFarki(DateTime? d) {
+    if (d == null) return null;
+    final n = DateTime.now();
+    return DateTime.utc(d.year, d.month, d.day)
+        .difference(DateTime.utc(n.year, n.month, n.day))
+        .inDays;
+  }
+
+  String _vadeYazi(Borc b) {
+    if (b.odendi) return 'Ödendi';
+    final g = _gunFarki(b.vade);
+    if (g == null) return 'Vade yok';
+    if (g < 0) return '${-g} gün gecikti';
+    if (g == 0) return 'Vadesi bugün';
+    if (g == 1) return 'Vadesi yarın';
+    return '$g gün kaldı';
+  }
+
+  Widget borcSayfasi() {
+    final acik = borclar.where((b) => !b.odendi).toList();
+    double topla(bool alacakMi) => acik
+        .where((b) => b.benAlacakliyim == alacakMi)
+        .fold(0.0, (t, b) => t + b.tutar);
+    final alacak = topla(true), borc = topla(false);
+    final net = alacak - borc;
+    final oran = alacak + borc == 0 ? 0.0 : alacak / (alacak + borc);
+
+    bool uyar(Borc b) => _borcFiltre == 0 || b.benAlacakliyim == (_borcFiltre == 1);
+    final uzak = DateTime(9999);
+    final bekleyen = acik.where(uyar).toList()
+      ..sort((a, b) => (a.vade ?? uzak).compareTo(b.vade ?? uzak));
+    final odenen = borclar.where((b) => b.odendi && uyar(b)).toList();
+    final vadeli = acik.where((b) => b.vade != null).toList()
+      ..sort((a, b) => a.vade!.compareTo(b.vade!));
+
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 150),
+      children: [
+        // BAŞLIK
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 25, 24, 22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'FİNANSAL TAKİP',
+                style: TextStyle(
+                    color: cAccent, fontSize: 11, letterSpacing: 2, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 7),
+              const Text(
+                'Borçlar',
+                style: TextStyle(fontSize: 34, fontWeight: FontWeight.w800, letterSpacing: -1),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                'Alacakların ve borçların tek yerde.',
+                style: TextStyle(color: Colors.white.withOpacity(.55), fontSize: 13),
+              ),
+            ],
+          ),
+        ),
+
+        // NET DURUM KARTI
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: cam(
+            radius: 28,
+            child: Container(
+              padding: const EdgeInsets.all(22),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    const Color(0xFF6852A8).withOpacity(.45),
+                    const Color(0xFF172C4C).withOpacity(.65),
+                    const Color(0xFF0D172E).withOpacity(.4),
+                  ],
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'NET DURUM',
+                        style: TextStyle(
+                            color: Colors.white70,
+                            fontSize: 11,
+                            letterSpacing: 1.3,
+                            fontWeight: FontWeight.w600),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: cPink.withOpacity(.15),
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                        child: const Icon(CupertinoIcons.arrow_right_arrow_left,
+                            color: cPink, size: 20),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '${net > 0 ? '+' : (net < 0 ? '-' : '')}${tl(net.abs())}',
+                        style: TextStyle(
+                          fontSize: 38,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -1.3,
+                          color: net < 0 ? cPink : const Color.fromARGB(255, 255, 255, 255),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(20),
+                    child: LinearProgressIndicator(
+                      value: oran,
+                      minHeight: 9,
+                      color: cAccent,
+                      backgroundColor: alacak + borc == 0 ? Colors.white12 : cPink,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Container(height: 1, color: Colors.white.withOpacity(.15)),
+                  const SizedBox(height: 17),
+                  Row(
+                    children: [
+                      Expanded(child: _borcToplam('ALACAKLARIM', alacak, cAccent)),
                       const SizedBox(width: 12),
                       Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(borclar[i].kisi,
-                              style: TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 16,
-                                  decoration: borclar[i].odendi ? TextDecoration.lineThrough : null)),
-                          Text(
-                              '${borclar[i].benAlacakliyim ? 'Sana borçlu' : 'Sen borçlusun'}'
-                              '${borclar[i].vade != null ? ' · Vade: ${tarihYaz(borclar[i].vade!)}' : ''}',
-                              style: const TextStyle(color: Colors.white60, fontSize: 13)),
-                        ]),
-                      ),
-                      Text(tl(borclar[i].tutar), style: const TextStyle(fontWeight: FontWeight.w700)),
-                    ]),
+                          child: _borcToplam('BORÇLARIM', borc, cPink,
+                              hiza: CrossAxisAlignment.end)),
+                    ],
                   ),
-                ),
+                ],
               ),
             ),
           ),
-      ]);
+        ),
+
+        // SIRADAKİ VADE
+        if (vadeli.isNotEmpty) ...[
+          sekmeBaslik('Sıradaki vade'),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: cam(
+              radius: 22,
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Icon(CupertinoIcons.clock_fill,
+                          color: _gunFarki(vadeli.first.vade)! < 0 ? cPink : cAccent, size: 19),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Text(
+                          vadeli.first.benAlacakliyim ? 'Tahsil edilecek' : 'Ödenecek',
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      Text(
+                        _vadeYazi(vadeli.first),
+                        style: TextStyle(
+                          color: _gunFarki(vadeli.first.vade)! < 0 ? cPink : cAccent,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 15),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          vadeli.first.kisi,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        tl(vadeli.first.tutar),
+                        style: TextStyle(
+                          color: vadeli.first.benAlacakliyim ? cAccent : cPink,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+
+        // FİLTRE
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
+          child: SizedBox(
+            width: double.infinity,
+            child: CupertinoSlidingSegmentedControl<int>(
+              groupValue: _borcFiltre,
+              thumbColor: cAccent,
+              backgroundColor: Colors.white.withOpacity(.1),
+              padding: const EdgeInsets.all(4),
+              children: {
+                0: segMetin('Tümü', _borcFiltre == 0),
+                1: segMetin('Alacak', _borcFiltre == 1),
+                2: segMetin('Borç', _borcFiltre == 2),
+              },
+              onValueChanged: (v) => setState(() => _borcFiltre = v!),
+            ),
+          ),
+        ),
+
+        // BEKLEYENLER
+        sekmeBaslik('Bekleyenler (${bekleyen.length})'),
+        if (bekleyen.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: cam(
+              radius: 22,
+              padding: const EdgeInsets.all(22),
+              child: const SizedBox(
+                width: double.infinity,
+                child: Column(
+                  children: [
+                    Icon(CupertinoIcons.checkmark_seal_fill, size: 35, color: cAccent),
+                    SizedBox(height: 10),
+                    Text('Bekleyen kayıt yok.', style: TextStyle(color: Colors.white60)),
+                    SizedBox(height: 5),
+                    Text(
+                      'Yeni kayıt eklemek için + butonuna dokun.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white38, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else
+          for (final b in bekleyen) _borcKart(b),
+
+        // ÖDENENLER
+        if (odenen.isNotEmpty) ...[
+          sekmeBaslik('Ödenenler (${odenen.length})'),
+          for (final b in odenen) _borcKart(b),
+        ],
+      ],
+    );
+  }
+
+  Widget _borcToplam(String etk, double v, Color c,
+          {CrossAxisAlignment hiza = CrossAxisAlignment.start}) =>
+      Column(
+        crossAxisAlignment: hiza,
+        children: [
+          Text(etk, style: const TextStyle(color: Colors.white54, fontSize: 10)),
+          const SizedBox(height: 5),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(tl(v), style: TextStyle(color: c, fontSize: 17, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      );
+
+  Widget _borcKart(Borc b) {
+    final renk = b.benAlacakliyim ? cAccent : cPink;
+    final gecikti = !b.odendi && (_gunFarki(b.vade) ?? 0) < 0;
+
+    return Padding(
+      key: ObjectKey(b),
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+      child: Dismissible(
+        key: ObjectKey(b),
+        direction: DismissDirection.endToStart,
+        background: silArka(),
+        onDismissed: (_) => guncelle(() => borclar.remove(b)),
+        child: GestureDetector(
+          onTap: () => borcDuzenle(b),
+          child: Opacity(
+            opacity: b.odendi ? .55 : 1,
+            child: cam(
+              radius: 22,
+              padding: const EdgeInsets.all(15),
+              child: Row(
+                children: [
+                  Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: renk.withOpacity(.15),
+                      borderRadius: BorderRadius.circular(15),
+                      border: Border.all(color: renk.withOpacity(.3)),
+                    ),
+                    child: Icon(
+                      b.benAlacakliyim
+                          ? CupertinoIcons.arrow_down_left
+                          : CupertinoIcons.arrow_up_right,
+                      color: renk,
+                      size: 23,
+                    ),
+                  ),
+                  const SizedBox(width: 13),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          b.kisi,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            decoration: b.odendi ? TextDecoration.lineThrough : null,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          _vadeYazi(b),
+                          style: TextStyle(
+                              color: gecikti ? cPink : Colors.white60, fontSize: 12),
+                        ),
+                        if (b.vade != null) ...[
+                          const SizedBox(height: 4),
+                          Text(tarihYaz(b.vade!),
+                              style: const TextStyle(color: Colors.white38, fontSize: 11)),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(tl(b.tutar),
+                      style: TextStyle(color: renk, fontSize: 14, fontWeight: FontWeight.w800)),
+                  CupertinoButton(
+                    padding: const EdgeInsets.only(left: 10),
+                    onPressed: () => guncelle(() => b.odendi = !b.odendi),
+                    child: Icon(
+                      b.odendi ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
+                      color: b.odendi ? cAccent : Colors.white54,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void borcDuzenle(Borc b) {
+    final tutarC = TextEditingController(text: b.tutar.toStringAsFixed(2).replaceAll('.', ','));
+    final adC = TextEditingController(text: b.kisi);
+    double? v() => double.tryParse(tutarC.text.replaceAll(',', '.'));
+    bool alacak = b.benAlacakliyim;
+    DateTime? vade = b.vade; // vadesiz kayda kendiliğinden tarih atanmaz
+
+    sheet(
+      'Kaydı düzenle',
+      (set) => [
+        CupertinoSlidingSegmentedControl<bool>(
+          groupValue: alacak,
+          thumbColor: alacak ? cAccent : cPink,
+          backgroundColor: Colors.white.withOpacity(.1),
+          padding: const EdgeInsets.all(4),
+          children: {
+            true: segMetin('Alacağım var', alacak),
+            false: segMetin('Borcum var', !alacak),
+          },
+          onValueChanged: (x) => set(() => alacak = x!),
+        ),
+        tutarAlani(tutarC, set, 'Tutar (₺)'),
+        grup([
+          metinSatiri(CupertinoIcons.person_fill, 'Kişi', adC, set),
+          tarihSatiri(
+              CupertinoIcons.clock_fill,
+              'Vade tarihi',
+              vade ?? DateTime.now(),
+              () => tarihSec(vade ?? DateTime.now(), (d) => set(() => vade = d),
+                  min: DateTime(2020))),
+        ]),
+      ],
+      () => (v() ?? 0) > 0 && adC.text.trim().isNotEmpty,
+      () => guncelle(() {
+        b
+          ..kisi = adC.text.trim()
+          ..tutar = v()!
+          ..benAlacakliyim = alacak
+          ..vade = vade;
+      }),
+    );
+  }
 
   // ---------- ABONELİK ----------
   Widget aboKart(Abonelik a) {
