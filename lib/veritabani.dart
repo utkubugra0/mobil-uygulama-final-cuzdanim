@@ -1,26 +1,29 @@
-
-import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart';
 
 class Veritabani {
   static final Veritabani instance = Veritabani._();
   Veritabani._();
 
-  Database? _db;
+  Future<Database>? _db;
 
-  Future<Database> get database async {
-    if (_db != null) return _db!;
+  // Aynı anda iki çağrı gelse de veritabanı bir kez açılır
+  Future<Database> get database => _db ??= _ac();
 
+  Future<Database> _ac() async {
     final dbPath = await getDatabasesPath();
 
-    _db = await openDatabase(
+    return openDatabase(
       p.join(dbPath, 'campara.db'),
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE ayarlar (
             id INTEGER PRIMARY KEY,
-            butce REAL NOT NULL
+            butce REAL NOT NULL,
+            bildirim INTEGER NOT NULL DEFAULT 1,
+            bildirim_gun INTEGER NOT NULL DEFAULT 1,
+            bildirim_json TEXT
           )
         ''');
 
@@ -56,9 +59,26 @@ class Veritabani {
           )
         ''');
       },
-    );
+      onUpgrade: (db, eskiSurum, yeniSurum) async {
+        final kolonlar = (await db.rawQuery('PRAGMA table_info(ayarlar)'))
+            .map((k) => k['name'])
+            .toSet();
 
-    return _db!;
+        const eklenecek = {
+          'bildirim': 'INTEGER NOT NULL DEFAULT 1',
+          'bildirim_gun': 'INTEGER NOT NULL DEFAULT 1',
+          'bildirim_json': 'TEXT',
+        };
+
+        for (final e in eklenecek.entries) {
+          if (!kolonlar.contains(e.key)) {
+            await db.execute(
+              'ALTER TABLE ayarlar ADD COLUMN ${e.key} ${e.value}',
+            );
+          }
+        }
+      },
+    );
   }
 
   Future<void> kaydet({
@@ -66,30 +86,35 @@ class Veritabani {
     required List<Map<String, dynamic>> harcamalar,
     required List<Map<String, dynamic>> borclar,
     required List<Map<String, dynamic>> abonelikler,
+    Map<String, dynamic> ayar = const {},
   }) async {
     final db = await database;
 
     await db.transaction((txn) async {
-      await txn.insert(
+      // Önce güncelle: böylece bildirim ayarları sıfırlanmaz
+      final veri = <String, Object?>{'butce': butce, ...ayar};
+      final guncellenen = await txn.update(
         'ayarlar',
-        {'id': 1, 'butce': butce},
-        conflictAlgorithm: ConflictAlgorithm.replace,
+        veri,
+        where: 'id = ?',
+        whereArgs: [1],
       );
-
-      await txn.delete('harcamalar');
-      await txn.delete('borclar');
-      await txn.delete('abonelikler');
+      if (guncellenen == 0) {
+        await txn.insert('ayarlar', {'id': 1, ...veri});
+      }
 
       final batch = txn.batch();
+
+      batch.delete('harcamalar');
+      batch.delete('borclar');
+      batch.delete('abonelikler');
 
       for (final h in harcamalar) {
         batch.insert('harcamalar', h);
       }
-
       for (final b in borclar) {
         batch.insert('borclar', b);
       }
-
       for (final a in abonelikler) {
         batch.insert('abonelikler', a);
       }
@@ -101,14 +126,8 @@ class Veritabani {
   Future<Map<String, dynamic>> yukle() async {
     final db = await database;
 
-    final ayarlar = await db.query(
-      'ayarlar',
-      where: 'id = ?',
-      whereArgs: [1],
-    );
-
     return {
-      'ayarlar': ayarlar,
+      'ayarlar': await db.query('ayarlar', where: 'id = ?', whereArgs: [1]),
       'harcamalar': await db.query('harcamalar'),
       'borclar': await db.query('borclar'),
       'abonelikler': await db.query('abonelikler'),
